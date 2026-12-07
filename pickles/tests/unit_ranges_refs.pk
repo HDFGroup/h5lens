@@ -115,6 +115,20 @@ var null_ref = ref_enc_block @ ios : 192#B;
 expect_range_ref("revised_null_reference_accepts_nil_descriptor",
                  null_ref.hdr.ref_type == 0UB);
 
+/* A 512-byte user block moved to 1024. The four-byte stored EOF 768
+ * gives a 256-byte extent regardless of the relocation. */
+set_global_hdf5_base_addr([0UB, 2UB, 0UB, 0UB], 1024UL);
+expect_range_ref("relocated_eof", set_global_hdf5_declared_eof([0UB, 3UB, 0UB, 0UB])
+                 && global_hdf5_declared_eof == 1280UL);
+expect_range_ref("relocated_range_at_eof",
+                 hdf5_range_in_declared_eof([255UB, 0UB], [1UB], 0)
+                 && !hdf5_range_in_declared_eof([255UB, 0UB], [2UB], 0));
+expect_range_ref("narrow_undefined_address_is_not_relocated",
+                 bytes_to_off([255UB, 255UB]) == 0xffffffffffffffffUL#B);
+expect_range_ref("eof_before_stored_base_rejected", !set_global_hdf5_declared_eof([1UB, 0UB]));
+set_global_hdf5_base_addr([0UB, 0UB], 0xfffffffffffffffeUL);
+expect_range_ref("eof_relocation_cannot_wrap", !set_global_hdf5_declared_eof([2UB, 0UB]));
+
 close(ios);
 if (failures != 0) {
     printf("UNIT RANGES/REFS: %i32d failure(s)\n", failures);
