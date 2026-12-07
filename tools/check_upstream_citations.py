@@ -65,7 +65,8 @@ ERRORS, one tag each:
 
     UPSTREAM_UNKNOWN_FILE       no such file in the upstream tree
     UPSTREAM_OUT_OF_RANGE       line past the end of the file
-    UPSTREAM_CITATION_DRIFTED   anchor relocated; `--fix` repairs it
+    UPSTREAM_CITATION_DRIFTED   anchor relocated within the recorded scope
+    UPSTREAM_REPAIR_BLOCKED     repair would overwrite an unresolved citation
     UPSTREAM_CITATION_MOVED     anchor text is now in another function
     UPSTREAM_CITATION_STALE     anchor text is gone from the file
     UPSTREAM_UNANCHORED         cited in the tracked tree, absent from the index
@@ -390,10 +391,11 @@ def relocate(body, anchor, cited_line):
 
 
 def verify(citations, index, up, tracked_mode):
-    """Check every distinct citation.  Returns (problems, repairs)."""
+    """Return verification problems, safe repairs and blocked repair diagnostics."""
     anchors = index["anchors"]
     problems = []
     repairs = {}
+    occupied = {}
     for (name, lo), where in sorted(citations.items()):
         key = anchor_key(name, lo)
         anchor = anchors.get(key)
@@ -445,11 +447,13 @@ def verify(citations, index, up, tracked_mode):
             problems.append(f"UPSTREAM_CITATION_DRIFTED {site} -- {quoted!r} is now "
                             f"at :{line}{'; ' + detail if detail else ''}")
         elif verdict == "moved":
+            occupied[(name, lo)] = "MOVED"
             problems.append(f"UPSTREAM_CITATION_MOVED {site} -- {quoted!r} is no "
                             f"longer in {anchor.get('function') or 'that file scope'}"
                             f"(); {detail}. Re-read the claim: correct the line "
                             f"number and --refresh, or --reanchor it if it is right")
         else:
+            occupied[(name, lo)] = "STALE"
             span = (function_span(body, anchor["function"])
                     if anchor.get("function") else None)
             whereabouts = (f"; {anchor['function']}() now spans :{span[0]}-:{span[1]}"
@@ -459,7 +463,22 @@ def verify(citations, index, up, tracked_mode):
                             f"line this claim describes. Re-read it: correct the "
                             f"line number and --refresh, or --reanchor it if the "
                             f"claim still holds where it points")
-    return problems, repairs
+    # A skipped repair does not vacate its source. Walk incoming repairs
+    # backwards from unresolved citations before changing any prose or anchors.
+    incoming = {}
+    for source, target_line in repairs.items():
+        incoming.setdefault((source[0], target_line), []).append(source)
+    pending = list(occupied)
+    blocked = []
+    while pending:
+        target = pending.pop()
+        for source in incoming.get(target, ()):
+            del repairs[source]
+            blocked.append(f"UPSTREAM_REPAIR_BLOCKED cannot renumber {anchor_key(*source)} "
+                           f"to {anchor_key(*target)}: target citation is {occupied[target]}")
+            occupied[source] = "blocked by another repair"
+            pending.append(source)
+    return problems, repairs, blocked
 
 
 # ---- repair -----------------------------------------------------------------
@@ -543,9 +562,7 @@ def refresh(citations, index, up, reanchor=(), rekey=None, retired=()):
         # still holds :1891's OWN entry from before the shift.  Preferring that
         # entry rebinds the moved citation to the text of the one that used to
         # live there, and the next run reports it as drifted all over again.
-        # There is no conflict to lose: if a live citation were still anchored
-        # at this key, its text would have to equal the carried text at the
-        # same line, which makes it the same citation.
+        # verify() excludes repairs that would overwrite an unresolved claim.
         carried = rekey.get((name, lo)) or index["anchors"].get(key)
         if carried is not None and key not in forced:
             anchors[key] = carried
@@ -665,8 +682,9 @@ def main() -> int:
     if writing:
         rekey, retired = {}, set()
         touched = renumbered = 0
+        blocked = []
         if args.fix:
-            _, repairs = verify(citations, index, up, tracked_mode)
+            _, repairs, blocked = verify(citations, index, up, tracked_mode)
             # Carry each shifted anchor to its new line BEFORE rewriting, so the
             # repaired citation stays anchored to the same text it always was.
             # Re-recording it from the new line would give the same answer today
@@ -688,7 +706,7 @@ def main() -> int:
         # Writing it unconditionally would let a --refresh against an OLD
         # checkout -- an easy mistake, and one `--tree` makes easy to repeat --
         # stamp a stale revision onto anchors it never agreed with.
-        residual, _ = verify(citations, {"anchors": anchors}, up, tracked_mode)
+        residual, _, _ = verify(citations, {"anchors": anchors}, up, tracked_mode)
         drifted = [p for p in residual if "UPSTREAM_CITATION_" in p]
         verified_at = revision if not drifted else index.get("verified_at")
         write_index(anchors, verified_at)
@@ -704,13 +722,17 @@ def main() -> int:
               f"anchored {added} new citation(s), re-recorded {rerecorded}, "
               f"dropped {dropped} orphan(s); {len(anchors)} anchor(s) now recorded, "
               f"verified against upstream {verified_at}")
-        if problems:
+        for p in blocked:
+            print(p)
+        if problems or blocked:
             print(f"UPSTREAM CITATION {'FIX' if args.fix else 'REFRESH'} INCOMPLETE: "
-                  f"{len(problems)} citation(s) could not be anchored")
+                  f"{len(problems)} citation(s) could not be anchored; "
+                  f"{len(blocked)} repair(s) blocked")
             return 1
         return 0
 
-    problems, repairs = verify(citations, index, up, tracked_mode)
+    problems, repairs, blocked = verify(citations, index, up, tracked_mode)
+    problems.extend(blocked)
 
     # An index entry for a citation nobody makes any more is dead weight that
     # hides a real one, so it is drift in its own right.

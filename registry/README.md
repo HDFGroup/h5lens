@@ -128,6 +128,12 @@ other new citation. `verified_at` may only advance on a run where every anchor
 agreed with the tree, so pointing `--tree` at an old checkout cannot stamp a
 revision the anchors never matched.
 
+If a shift would land on a line still cited by a `STALE` or `MOVED` claim,
+`--fix` preserves both citations and their anchors. It reports the blocked
+source and target, skips any shifts that depend on the source being vacated,
+and exits unsuccessfully. Unrelated shifts are still repaired. Review the
+original claim before running `--fix` again.
+
 **A continuation line number is not a citation**, and the gate does not see one.
 Two spellings in use carry a second number that names no file: `H5Ocopy_ref.c:193,362`
 (23 places) and a separate backticked `` `:1896` `` following a full citation

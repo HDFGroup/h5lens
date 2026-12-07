@@ -165,12 +165,14 @@ def write_citations(root, source, lines):
     return body
 
 
-def run(root, tree, *extra):
+def run(root, tree, *extra, expect_status=None):
     cmd = [sys.executable, str(CHECKER), "--root", str(root)]
     if tree is not None:
         cmd += ["--tree", str(tree)]
     out = subprocess.run(cmd + list(extra), capture_output=True, text=True,
                          cwd=str(ROOT), env=ENV)
+    if expect_status is not None:
+        assert out.returncode == expect_status, (out.returncode, out.stdout, out.stderr)
     return out.stdout + out.stderr
 
 
@@ -286,6 +288,36 @@ def main() -> int:
         check("after --fix only the two that need a reader remain",
               out.count("UPSTREAM_CITATION_") == 2
               and "UPSTREAM_CITATION_DRIFTED" not in out, out)
+
+        # A deleted or moved claim still owns its key. Removing its statement
+        # shifts two adjacent citations toward it; neither can safely move.
+        # A third shift onto a free line must still be repaired.
+        for verdict in ("STALE", "MOVED"):
+            case = Path(tmp) / verdict
+            citing = build_citing(case)
+            lines = [EDITED, SHIFTED_BEFORE, ALSO_BEFORE, MOVED_BEFORE]
+            original = write_citations(citing, source, lines)
+            run(citing, before, "--refresh", expect_status=0)
+            recorded = json.loads((citing / INDEX_REL).read_text())["anchors"]
+            changed = BEFORE.replace("    return edit_me();\n", "")
+            if verdict == "MOVED":
+                changed = changed.replace("    return move_me();",
+                                          "    return move_me();\n    return edit_me();")
+            tree = build_tree(case, "changed", changed, source)
+            for _ in range(2):  # A second --fix must not erase the conflict either.
+                out = run(citing, tree, "--fix", expect_status=1)
+                for old, target in ((SHIFTED_BEFORE, EDITED), (ALSO_BEFORE, SHIFTED_BEFORE)):
+                    check(f"--fix reports blocked repair {old} to {target} ({verdict})",
+                          f"{source}:{old} to {source}:{target}" in out, out)
+                claims = (citing / "claims.yml").read_text()
+                check(f"--fix changes only the independent citation ({verdict})",
+                      claims == original.replace(f":{MOVED_BEFORE} ", f":{MOVED_BEFORE - 1} "), claims)
+                anchors = json.loads((citing / INDEX_REL).read_text())["anchors"]
+                check(f"all three blocked anchors survive ({verdict})",
+                      all(anchors[f"{source}:{n}"] == recorded[f"{source}:{n}"] for n in lines[:3]), out)
+                out = run(citing, tree, expect_status=1)
+                check(f"the original {verdict} still fails verification",
+                      f"UPSTREAM_CITATION_{verdict}" in out, out)
 
         # ---- --reanchor -----------------------------------------------------
         out = run(root, after, "--reanchor", f"{source}:{EDITED}")
