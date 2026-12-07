@@ -196,7 +196,7 @@ type oh_msg_linfo =
  */
 
 /* elm_size in dtype_hdr is used in calculating memb_off for version 3 compound type */
-var global_dt_elm_size = 0;
+var global_dt_elm_size = 0U;
 
 /* The compound `membs` union's element types (compound_props1/2/3, below) are
    standalone named types, not anonymous structs nested inside oh_msg_dtype --
@@ -269,14 +269,11 @@ fun round_up_8 = (uint32 n) uint32:
    in the compound properties description version 3 */
 fun get_v3_cmpd_memb_off_size = (uint32 dt_elm_size) uint32:
 {
-    if (dt_elm_size < 256U)        
-        return 1;  /* compound record < 256B   */
-    else if (dt_elm_size < 65536U)      
-        return 2;  /* compound record < 64KB   */
-    else if (dt_elm_size < 4294967296U) 
-        return 4;  /* compound record < 4GB    */
-    else                             
-        return 8;  /* compound record >= 4GB   */
+    /* Smallest byte width that represents the uint32 element size itself. */
+    if (dt_elm_size < 0x100U) return 1;
+    if (dt_elm_size < 0x10000U) return 2;
+    if (dt_elm_size < 0x1000000U) return 3;
+    return 4;
 }
 
 fun nul_term_len = (off64 off) uint32:
@@ -285,6 +282,13 @@ fun nul_term_len = (off64 off) uint32:
     while ((byte @ (off + len#B)) != 0UB)
         len = len + 1;
     return len;
+}
+
+/* Compound and enum names include the NUL. Only v1/v2 pad each name. */
+fun dtype_member_name_size_at = (off64 off, int ver) uint32:
+{
+    var size = nul_term_len(off) + 1U;
+    return ver <= 2 ? round_up_8(size) : size;
 }
 
 fun dtype_props_size_at = (off64 off) uint32:
@@ -369,15 +373,7 @@ fun dtype_props_size_at = (off64 off) uint32:
 
         while (i < nn as int) {
 
-            /* name — NUL-terminated, padded to 8B in all versions */
-            var nlen = nul_term_len (cur);
-
-            if (ver == 1UB || ver == 2UB)
-                /* NUL-terminated, padded to next 8B boundary */
-                cur = cur + round_up_8 (nlen + 1)#B;
-            else /* ver == 3UB */
-                /* NUL-terminated only, no padding */
-                cur = cur + (nlen + 1)#B;
+            cur = cur + dtype_member_name_size_at(cur, ver)#B;
 
             if (ver == 1UB) {
                 cur = cur + 4#B;   /* memb_off  uint32        */
@@ -419,7 +415,7 @@ fun dtype_props_size_at = (off64 off) uint32:
 
     /* ---- class 8: Enum --------------------------------------
      * base type blob  (8B hdr + props) — recursive
-     * member names    num_members x NUL-terminated, padded to 8B
+     * member names    num_members x NUL-terminated (padded only in v1/v2)
      * member values   num_members x base_hdr.elm_size bytes
      * --------------------------------------------------------- */
     else if (ctype == 8UB) {
@@ -436,8 +432,7 @@ fun dtype_props_size_at = (off64 off) uint32:
         /* member names */
         var i = 0;
         while (i < num as int) {
-          var nlen = nul_term_len (cur);
-          cur = cur + round_up_8 (nlen + 1)#B;
+          cur = cur + dtype_member_name_size_at(cur, ver)#B;
           i = i + 1;
         }
 

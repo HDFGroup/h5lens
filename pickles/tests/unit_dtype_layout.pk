@@ -1,0 +1,294 @@
+/* unit_dtype_layout.pk - Regression checks for datatype message layout (#115):
+   the exact width of a version-3 compound member offset, and the name padding
+   of enumeration members, both as mapped by oh_msg_dtype and as sized by the
+   recursive dtype_props_size_at().
+
+   libhdf5 encodes a v3 compound member offset in
+   floor(log2(element size) / 8) + 1 bytes, so the width changes between
+   255/256 (1 -> 2), 65535/65536 (2 -> 3) and 16777215/16777216 (3 -> 4).
+   v3 enumeration names are NUL-terminated and unpadded; v1/v2 names are padded
+   to 8 bytes.  Every blob is mapped from memory, so no libhdf5 is needed.  */
+
+/* Copyright (C) 2026 The HDF Group.  */
+
+/* This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+load "common.pk";
+load "ohdr_msgs.pk";
+load "dtype_enc.pk";
+
+var layout_failures = 0;
+
+fun expect_layout = (string name, int cond) void:
+{
+    if (cond)
+        printf("PASS %s\n", name);
+    else
+        {
+            printf("FAIL %s\n", name);
+            layout_failures = layout_failures + 1;
+        }
+}
+
+fun le_bytes = (uint<64> v, uint<64> n) byte[]:
+{
+    var r = byte[]();
+    var i = 0UL;
+    while (i < n)
+        {
+            r += [((v .>> ((i * 8UL) as uint<32>)) & 0xffUL) as byte];
+            i = i + 1UL;
+        }
+    return r;
+}
+
+/* Datatype message header: class | version << 4 | nfields << 8, then size.  */
+fun hdr = (uint<64> ver, uint<64> cls, uint<64> nfield, uint<64> elm) byte[]:
+{
+    return le_bytes((cls & 0xfUL) | ((ver & 0xfUL) <<. 4)
+                    | ((nfield & 0xffffUL) <<. 8), 4UL)
+           + le_bytes(elm, 4UL);
+}
+
+var U8  = hdr(1UL, 0UL, 0UL, 1UL) + [0UB, 0UB, 8UB, 0UB];
+var U32 = hdr(1UL, 0UL, 0UL, 4UL) + [0UB, 0UB, 32UB, 0UB];
+
+/* One-member enumeration "x" = 7 over a 4-byte base; the name is "x\0" in v3
+   and padded to 8 bytes in v1/v2.  Properties are 18 bytes (v3) or 24 (v1/v2)
+   after the 8-byte header.  */
+var ENUM3 = hdr(3UL, 8UL, 1UL, 4UL) + U32 + [120UB, 0UB] + le_bytes(7UL, 4UL);
+fun enum_padded = (uint<64> ver) byte[]:
+{
+    return hdr(ver, 8UL, 1UL, 4UL) + U32
+           + [120UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB] + le_bytes(7UL, 4UL);
+}
+
+fun with_blob = (string ios_name, byte[] blob) int:
+{
+    var ios = open(ios_name);
+    byte[blob'length] @ ios : 0#B = blob;
+    set_ios(ios);
+    return ios;
+}
+
+/* A v3 compound of element size SZ with members "a" at 0 and "bb" at SZ-1,
+   whose offsets are W bytes wide.  */
+fun check_width = (uint<64> sz, uint<64> w) int:
+{
+    var blob = hdr(3UL, 6UL, 2UL, sz)
+               + [97UB, 0UB] + le_bytes(0UL, w) + U8
+               + [98UB, 98UB, 0UB] + le_bytes(sz - 1UL, w) + U8;
+    var ios = with_blob("*unit-dtype-width*", blob);
+    var ok = 0;
+    try {
+        var m = oh_msg_dtype @ ios : 0#B;
+        var v3 = m.types.compound.membs.v3;
+        ok = (m'size/#B == blob'length
+              && v3'length == 2
+              && v3[0].memb_name == "a"
+              && v3[0].memb_off'length == w
+              && bytes_to_u64_le(v3[0].memb_off) == 0UL
+              && v3[0].memb_hdr.get_ctype() == 0
+              && v3[1].memb_name == "bb"
+              && v3[1].memb_off'length == w
+              && bytes_to_u64_le(v3[1].memb_off) == sz - 1UL
+              && v3[1].memb_hdr.get_ctype() == 0
+              && v3[1].memb_hdr.elm_size == 1U
+              && (dtype_props_size_at(0#B) as uint<64>) == blob'length - 8UL);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+
+/* 1 -> 2 (255/256), 2 -> 3 (65535/65536), 3 -> 4 (16777215/16777216).  */
+expect_layout("v3_offset_width_255_is_1",        check_width(255UL, 1UL));
+expect_layout("v3_offset_width_256_is_2",        check_width(256UL, 2UL));
+expect_layout("v3_offset_width_65535_is_2",      check_width(65535UL, 2UL));
+expect_layout("v3_offset_width_65536_is_3",      check_width(65536UL, 3UL));
+expect_layout("v3_offset_width_16777215_is_3",   check_width(16777215UL, 3UL));
+expect_layout("v3_offset_width_16777216_is_4",   check_width(16777216UL, 4UL));
+
+/* A v3 compound whose first member is a v3 enum: the unpadded enum name must
+   not shift the next member's name, offset or type.  */
+var COMP_ENUM3 = hdr(3UL, 6UL, 2UL, 8UL)
+                 + [101UB, 0UB] + le_bytes(0UL, 1UL) + ENUM3
+                 + [122UB, 0UB] + le_bytes(4UL, 1UL) + U32;
+
+fun check_enum_then_member = (byte[] blob, uint<64> enum_props) int:
+{
+    var ios = with_blob("*unit-dtype-enum-v3*", blob);
+    var ok = 0;
+    try {
+        var m = oh_msg_dtype @ ios : 0#B;
+        var v3 = m.types.compound.membs.v3;
+        ok = (m'size/#B == blob'length
+              && v3'length == 2
+              && v3[0].memb_name == "e"
+              && bytes_to_u64_le(v3[0].memb_off) == 0UL
+              && v3[0].memb_hdr.get_ctype() == 8
+              && v3[0].memb_hdr.get_version() == 3
+              && (v3[0].memb_props'length as uint<64>) == enum_props
+              && v3[1].memb_name == "z"
+              && v3[1].memb_off'length == 1
+              && bytes_to_u64_le(v3[1].memb_off) == 4UL
+              && v3[1].memb_hdr.get_ctype() == 0
+              && v3[1].memb_hdr.elm_size == 4U
+              && v3[1].memb_props'length == 4
+              && (dtype_props_size_at(0#B) as uint<64>) == blob'length - 8UL);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+expect_layout("compound_v3_enum_v3_then_member",
+              check_enum_then_member(COMP_ENUM3, 18UL));
+
+/* Control: the padded v1/v2 enum names, which the 8-byte rounding must keep
+   handling, inside v1 and v2 compounds.  */
+fun check_padded_control = (uint<64> ver) int:
+{
+    var tail = ver == 1UL ? [0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+                             0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+                             0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]
+                          : byte[]();
+    var pad7 = [0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+    var blob = hdr(ver, 6UL, 2UL, 8UL)
+               + [101UB] + pad7 + le_bytes(0UL, 4UL) + tail + enum_padded(ver)
+               + [122UB] + pad7 + le_bytes(4UL, 4UL) + tail + U32;
+    var ios = with_blob("*unit-dtype-enum-padded*", blob);
+    var ok = 0;
+    try {
+        var m = oh_msg_dtype @ ios : 0#B;
+        var z_ctype = 0;
+        var z_name = "";
+        var e_props = 0UL;
+        if (ver == 1UL)
+            {
+                z_name = m.types.compound.membs.v1[1].memb_name;
+                z_ctype = m.types.compound.membs.v1[1].memb_hdr.get_ctype();
+                e_props = m.types.compound.membs.v1[0].memb_props'length as uint<64>;
+            }
+        else
+            {
+                z_name = m.types.compound.membs.v2[1].memb_name;
+                z_ctype = m.types.compound.membs.v2[1].memb_hdr.get_ctype();
+                e_props = m.types.compound.membs.v2[0].memb_props'length as uint<64>;
+            }
+        ok = (m'size/#B == blob'length && z_name == "z" && z_ctype == 0
+              && e_props == 24UL
+              && (dtype_props_size_at(0#B) as uint<64>) == blob'length - 8UL);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+expect_layout("compound_v1_enum_v1_padded_control", check_padded_control(1UL));
+expect_layout("compound_v2_enum_v2_padded_control", check_padded_control(2UL));
+
+/* Recursive sizing: a variable-length wrapper around the enum compound, and a
+   wide (3-byte offset) compound that holds a narrow (1-byte offset) one, so
+   each nesting level has to use its own element size and its own name rule.  */
+fun check_vlen_of_compound = int:
+{
+    var blob = hdr(3UL, 9UL, 0UL, 16UL) + COMP_ENUM3;
+    var ios = with_blob("*unit-dtype-vlen-compound*", blob);
+    var ok = 0;
+    try {
+        var m = oh_msg_dtype @ ios : 0#B;
+        ok = (m'size/#B == blob'length
+              && m.types.variable_length.base_hdr.get_ctype() == 6
+              && (m.types.variable_length.base_props'length as uint<64>)
+                 == COMP_ENUM3'length - 8UL
+              && (dtype_props_size_at(0#B) as uint<64>) == blob'length - 8UL);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+expect_layout("recursive_vlen_of_compound_enum_v3", check_vlen_of_compound());
+
+var WIDE = hdr(3UL, 6UL, 2UL, 65536UL)
+           + [105UB, 0UB] + le_bytes(0UL, 3UL) + COMP_ENUM3
+           + [116UB, 0UB] + le_bytes(65535UL, 3UL) + U8;
+
+fun check_wide_nested = (byte[] blob) int:
+{
+    var ios = with_blob("*unit-dtype-wide-nested*", blob);
+    var ok = 0;
+    try {
+        var m = oh_msg_dtype @ ios : 0#B;
+        var v3 = m.types.compound.membs.v3;
+        ok = (m'size/#B == blob'length
+              && v3'length == 2
+              && v3[0].memb_name == "i"
+              && v3[0].memb_off'length == 3
+              && v3[0].memb_hdr.get_ctype() == 6
+              && v3[0].memb_hdr.elm_size == 8U
+              && (v3[0].memb_props'length as uint<64>) == COMP_ENUM3'length - 8UL
+              && v3[1].memb_name == "t"
+              && v3[1].memb_off'length == 3
+              && bytes_to_u64_le(v3[1].memb_off) == 65535UL
+              && v3[1].memb_hdr.get_ctype() == 0
+              && (dtype_props_size_at(0#B) as uint<64>) == blob'length - 8UL);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+expect_layout("recursive_wide_compound_holds_narrow_enum_compound",
+              check_wide_nested(WIDE));
+
+/* Standalone H5Tencode buffer: dtype id 3, encode version 0, then the same
+   datatype message.  print_dtype_enc is the entry point a caller reaches
+   without any object header; it must not raise.  */
+fun check_encode = (byte[] message, uint<64> wide_w) int:
+{
+    var blob = [3UB, 0UB] + message;
+    var ios = with_blob("*unit-dtype-encode*", blob);
+    var ok = 0;
+    try {
+        var eh = dtype_enc_hdr @ ios : 0#B;
+        var m = oh_msg_dtype @ ios : 2#B;
+        var v3 = m.types.compound.membs.v3;
+        ok = (eh.dtype_id == 3UB && eh.encode_version == 0UB
+              && m'size/#B == message'length
+              && v3'length == 2
+              && v3[1].memb_off'length == wide_w
+              && v3[1].memb_hdr.get_ctype() == 0
+              && (dtype_props_size_at(2#B) as uint<64>) == message'length - 8UL);
+        print_dtype_enc(0#B);
+    } catch (Exception e) {
+        ok = 0;
+    }
+    close(ios);
+    return ok;
+}
+expect_layout("encode_standalone_compound_enum_v3",
+              check_encode(COMP_ENUM3, 1UL));
+expect_layout("encode_standalone_wide_compound",
+              check_encode(WIDE, 3UL));
+
+if (layout_failures != 0)
+    {
+        printf("UNIT DTYPE LAYOUT: %i32d failure(s)\n", layout_failures);
+        exit(1);
+    }
+printf("UNIT DTYPE LAYOUT: all passed\n");
