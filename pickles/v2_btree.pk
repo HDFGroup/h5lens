@@ -71,12 +71,14 @@
  *
  * global_bt2_nrec_in_node_bytes and global_bt2_nrec_in_subtree_bytes
  * control the widths of the record-count sub-fields in child pointers.
- * The defaults (1 byte and 4 bytes respectively) cover most common HDF5
- * files.  
- * Use set_bt2_nrec_size_from_hdr() to auto-compute the node
- * byte width using the internal-node formula (iterative convergence); 
- * use set_bt2_nrec_subtree_size_from_hdr() to auto-compute the subtree
- * byte width per the spec's iterative level-by-level formula.
+ * The node width comes from the leaf capacity (same at every depth); the
+ * subtree width depends on the depth of the node being mapped.  Once the
+ * header geometry is known (mapping bt2_hdr, or any set_bt2_nrec_*_from_hdr
+ * call) set_bt2_depth() selects both, so the manual sequence above needs no
+ * extra calls per level.  Defaults (1 and 4 bytes) apply only before any
+ * geometry exists.
+ * Use bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records) before
+ * mapping a root node: an empty tree has no root.
  * 
  */
 
@@ -103,6 +105,132 @@ var global_bt2_nrec_in_node_bytes    = 1UB;
  * ~4 billion total records. */
 var global_bt2_nrec_in_subtree_bytes = 4UB;
 
+/* ----------------------------------------------------------------------- *
+ * Shared child-pointer geometry (single source of truth)
+ *
+ * Mirrors H5B2__hdr_init / H5B2_INT_POINTER_SIZE in the HDF5 library:
+ *
+ *   leaf_max         = (node_size - 10) / record_size
+ *   node_bytes       = limit_enc_size(leaf_max)       "records in child node"
+ *                      Fixed for the whole tree: the LEAF capacity defines
+ *                      the immediate width at every depth.
+ *   ptr(level)       = sizeof_offsets + node_bytes
+ *                      + (level > 1 ? subtree_bytes(level - 1) : 0)
+ *   int_max(level)   = (node_size - 10 - ptr(level)) / (record_size + ptr(level))
+ *   cum_max(0)       = leaf_max
+ *   cum_max(level)   = (int_max(level) + 1) * cum_max(level - 1) + int_max(level)
+ *   subtree_bytes(l) = limit_enc_size(cum_max(l))
+ *
+ * An internal node at depth D (> 1) holds pointers to depth D-1 children,
+ * so its "records in subtree" field is subtree_bytes(D - 1) wide.  Depth-1
+ * nodes carry no subtree field.  The width therefore depends on the CURRENT
+ * node depth, not on the depth of the root.
+ *
+ * All arithmetic is checked: a geometry that would wrap uint<64> is
+ * reported through status, never silently truncated.
+ * ----------------------------------------------------------------------- */
+
+type bt2_widths_t = struct {
+    int      status;          /* 0 ok, 1 bad node/record size, 2 no room for  */
+                              /* child pointers, 3 record count overflows u64 */
+    uint<64> leaf_max;        /* Records that fit in a leaf                   */
+    uint<64> node_bytes;      /* Width of "records in child node"             */
+    uint<64> subtree_bytes;   /* Width of "records in subtree" for pointers   */
+                              /* held by a node at the requested depth;       */
+                              /* 0 when depth <= 1 (field absent)             */
+};
+
+/* Bytes needed to encode n: H5VM_limit_enc_size.  Shifting avoids the
+ * thresh * 256 overflow a multiplication loop has once n >= 2^56.        */
+fun bt2_limit_enc_size = (uint<64> n) uint<64>:
+{
+    var bytes = 1UL;
+    var v     = n;
+    while (v >= 256UL) {
+        v     = v .>> 8UL;
+        bytes = bytes + 1UL;
+    }
+    return bytes;
+};
+
+/* 1 when node_sz/rec_sz can describe a tree (a leaf holds >= 1 record). */
+fun bt2_geometry_valid = (uint<64> node_sz, uint<64> rec_sz) int:
+{
+    if (rec_sz == 0UL || node_sz < 10UL || rec_sz > node_sz - 10UL)
+        return 0;
+    return 1;
+};
+
+/* Child-pointer widths for an internal node at `depth`.  Pure: touches no
+ * globals other than reading global_sizeof_offsets.                      */
+fun bt2_calc_widths = (uint<64> node_sz, uint<64> rec_sz, uint<64> depth) bt2_widths_t:
+{
+    var w = bt2_widths_t {};
+    if (!bt2_geometry_valid(node_sz, rec_sz)) {
+        w.status = 1;
+        return w;
+    }
+    var avail    = node_sz - 10UL;
+    var leaf_max = avail / rec_sz;
+    var nb       = bt2_limit_enc_size(leaf_max);
+    var sa       = global_sizeof_offsets as uint<64>;
+    var cum      = leaf_max;
+    var sub      = 0UL;
+    var level    = 1UL;
+
+    w.leaf_max   = leaf_max;
+    w.node_bytes = nb;
+
+    /* Levels 1 .. depth-1 are the levels whose cum_max feeds the field of a
+     * depth-`depth` node.  cum_max at least doubles per level, so the loop
+     * ends (by overflow) within ~64 iterations even for a hostile depth.  */
+    while (level < depth) {
+        var ptr = sa + nb;
+        if (level > 1UL)
+            ptr = ptr + sub;
+        if (ptr >= avail) { w.status = 2; return w; }
+        var max_int = (avail - ptr) / (rec_sz + ptr);
+        if (max_int == 0UL) { w.status = 2; return w; }
+        if (cum > (0xFFFFFFFFFFFFFFFFUL - max_int) / (max_int + 1UL)) {
+            w.status = 3;
+            return w;
+        }
+        cum   = (max_int + 1UL) * cum + max_int;
+        sub   = bt2_limit_enc_size(cum);
+        level = level + 1UL;
+    }
+    w.subtree_bytes = sub;
+    return w;
+};
+
+fun bt2_raise_bad_geometry = (int status, uint<64> node_sz, uint<64> rec_sz,
+                              uint<64> depth) void:
+{
+    if (status == 1)
+        printf("v2_btree: invalid header geometry: node_size=%u64d record_size=%u64d\n",
+               node_sz, rec_sz);
+    else if (status == 2)
+        printf("v2_btree: node_size=%u64d record_size=%u64d leaves no room for child pointers at depth %u64d\n",
+               node_sz, rec_sz, depth);
+    else
+        printf("v2_btree: record counts overflow 64 bits at depth %u64d (node_size=%u64d record_size=%u64d)\n",
+               depth, node_sz, rec_sz);
+    raise E_inval;
+};
+
+/* An empty tree has no root node to map: HDF5 leaves the root address
+ * undefined (all 0xFF) and the root record count zero. Test this pair
+ * before mapping bt2_leaf / bt2_internal at the root.
+ *   if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) ...   */
+fun bt2_root_is_empty = (byte[] root_addr_raw, uint<16> num_root_records) int:
+{
+    /* A missing address alone is not an empty tree. A nonzero count there
+     * means the header is inconsistent, not that the records can be skipped. */
+    var undef = is_undef_bytes(root_addr_raw);
+    if (undef != (num_root_records == 0UH)) raise E_inval;
+    return undef;
+};
+
 fun set_bt2_type = (uint<8> t) int:
 {
     global_bt2_type = t;
@@ -121,9 +249,49 @@ fun set_bt2_node_size = (uint<32> sz) int:
     return 1;
 };
 
-fun set_bt2_depth = (uint<16> d) int:
+/* Store depth `d` and, when header geometry is initialised (node and record
+ * size both nonzero), the child counter widths for that depth.  Returns 0
+ * when applied or when no geometry exists yet (only the depth is stored),
+ * else the bt2_calc_widths status (1..3), leaving the widths untouched.  */
+fun bt2_select_depth = (uint<16> d) int:
 {
     global_bt2_depth = d;
+    if (global_bt2_node_size == 0U || global_bt2_record_size == 0UH)
+        return 0;
+    var w = bt2_calc_widths(global_bt2_node_size as uint<64>,
+                            global_bt2_record_size as uint<64>,
+                            d as uint<64>);
+    if (w.status != 0)
+        return w.status;
+    global_bt2_nrec_in_node_bytes = w.node_bytes as uint<8>;
+    if (d > 1UH)
+        global_bt2_nrec_in_subtree_bytes = w.subtree_bytes as uint<8>;
+    return 0;
+};
+
+/* Select the node depth for the NEXT node mapping.  Once header geometry
+ * (global_bt2_node_size / global_bt2_record_size) is initialised -- by
+ * mapping bt2_hdr or by any set_bt2_nrec_*_from_hdr -- this also selects the
+ * child-counter widths that belong to that depth, so a walker that calls
+ * set_bt2_depth(depth - 1) on the way down and set_bt2_depth(depth) on the
+ * way back up always maps with the right widths.  Before geometry exists
+ * only the depth is stored (widths keep their defaults / overrides).
+ * Raises E_inval when the geometry cannot be represented without wrapping.
+ * Call set_bt2_nrec_in_*_bytes AFTER this to force a width.               */
+fun set_bt2_depth = (uint<16> d) int:
+{
+    var st = bt2_select_depth(d);
+    if (st != 0)
+        bt2_raise_bad_geometry(st, global_bt2_node_size as uint<64>,
+                               global_bt2_record_size as uint<64>, d as uint<64>);
+    return 1;
+};
+
+/* Header-constraint variant: mapping a corrupt header must not raise, so
+ * policy validators can still inspect it.  Widths stay as they were.     */
+fun bt2_hdr_set_depth = (uint<16> d) int:
+{
+    bt2_select_depth(d);
     return 1;
 };
 
@@ -176,120 +344,49 @@ fun set_bt2_nrec_in_subtree_bytes = (uint<8> sz) void:
 
 /* Compute and set global_bt2_nrec_in_node_bytes.
  *
- * Uses the internal-node formula with iterative convergence to handle
- * the circular dependency between child-pointer size and nrec_in_node_bytes.
+ * The "records in child node" field is the same width at every depth: it is
+ * sized by the LEAF capacity, (node_size - 10) / record_size, exactly as the
+ * library's hdr->max_nrec_size.  (Sizing it from the internal-node capacity
+ * gives too narrow a field for small records.)
  *
- * Internal node overhead: 4 sig + 1 ver + 1 type + 4 chksum = 10 bytes.
- * An internal node holds N records and N+1 child pointers, so:
- *
- *   max_nrec = (node_size - 10 - ptr_size) / (record_size + ptr_size)
- *
- * where ptr_size = sizeof_offsets + nrec_in_node_bytes.  The depth-1
- * pointer size (no subtree-count field) is used because it minimises
- * ptr_size and therefore maximises max_nrec, giving the most conservative
- * (largest) byte-width estimate.
+ * Also records node_sz / rec_sz as the header geometry used by
+ * set_bt2_depth.  Raises E_inval on an invalid geometry.
  *
  * Call after mapping the header, e.g.:
  *   set_bt2_nrec_size_from_hdr(hdr.node_size, hdr.record_size);
- *   --this func will set global_bt2_nrec_in_node_bytes
  */
 fun set_bt2_nrec_size_from_hdr = (uint<32> node_sz, uint<16> rec_sz) void:
 {
-    if (rec_sz == 0UH || (node_sz as uint<64>) < 10UL
-        || (rec_sz as uint<64>) > (node_sz as uint<64>) - 10UL) {
-        printf("v2_btree: invalid header geometry: node_size=%u32d record_size=%u16d\n",
-               node_sz, rec_sz);
-        raise E_inval;
-    }
-    var bytes    = 1UB;
-    var prev     = 0UB;
-    var ptr_sz   = 0UL;
-    var max_nrec = 0UL;
-    var thresh   = 0UL;
-    while (bytes != prev) {
-        prev     = bytes;
-        ptr_sz   = (global_sizeof_offsets as uint<64>) + (bytes as uint<64>);
-        max_nrec = ((node_sz as uint<64>) - 10UL - ptr_sz) / ((rec_sz as uint<64>) + ptr_sz);
-        bytes    = 1UB;
-        thresh   = 256UL;
-        while (max_nrec >= thresh) {
-            bytes  = bytes + 1UB;
-            thresh = thresh * 256UL;
-        }
-    }
-    global_bt2_nrec_in_node_bytes = bytes;
+    var w = bt2_calc_widths(node_sz as uint<64>, rec_sz as uint<64>, 0UL);
+    if (w.status != 0)
+        bt2_raise_bad_geometry(w.status, node_sz as uint<64>, rec_sz as uint<64>, 0UL);
+    global_bt2_node_size          = node_sz;
+    global_bt2_record_size        = rec_sz;
+    global_bt2_nrec_in_node_bytes = w.node_bytes as uint<8>;
 };
 
-/* Compute and set global_bt2_nrec_in_subtree_bytes.
+/* Compute and set global_bt2_nrec_in_subtree_bytes for an internal node at
+ * depth `tree_depth` (pass hdr.depth for the root; set_bt2_depth selects the
+ * right width for every other depth).  See "Shared child-pointer geometry"
+ * above for the level-by-level formula.  No-op on the subtree width when
+ * tree_depth <= 1 (the field is absent there).  Also sets the node-count
+ * width and the header geometry, so it does not depend on call order.
+ * Raises E_inval on an invalid or overflowing geometry.
  *
- * Implements the spec's iterative level-by-level formula:
- *
- *   cum_max[0]     = (node_sz - 10) / rec_sz          (max records in a leaf)
- *   cum_max[level] = (max_int + 1) * cum_max[level-1] + max_int
- *
- * where max_int is the maximum records in an internal node at that level:
- *
- *   max_int = (node_sz - 10 - ptr_sz) / (rec_sz + ptr_sz)
- *
- * and ptr_sz = sizeof_offsets + nrec_in_node_bytes for level 1 (depth-1
- * pointers carry no subtree field), or sizeof_offsets + nrec_in_node_bytes
- * + subtree_bytes_from_previous_level for level > 1.
- *
- * The result is ceil(log256(cum_max[tree_depth - 1])), i.e. the minimum
- * number of bytes needed to represent the maximum possible subtree record
- * count for a child pointer at the root level.
- *
- * Must be called after set_bt2_nrec_size_from_hdr() so that
- * global_bt2_nrec_in_node_bytes is already correct.  No-op when
- * tree_depth <= 1 (subtree field is unused at those depths).
- *
- * Call after mapping the header, e.g.:
  *   set_bt2_nrec_size_from_hdr(hdr.node_size, hdr.record_size);
- *   --this func will set global_bt2_nrec_in_node_bytes
  *   set_bt2_nrec_subtree_size_from_hdr(hdr.node_size, hdr.record_size, hdr.depth);
- *   --this func will set global_bt2_nrec_in_subtree_bytes 
  */
 fun set_bt2_nrec_subtree_size_from_hdr = (uint<32> node_sz, uint<16> rec_sz, uint<16> tree_depth) void:
 {
-    if (rec_sz == 0UH || (node_sz as uint<64>) < 10UL
-        || (rec_sz as uint<64>) > (node_sz as uint<64>) - 10UL) {
-        printf("v2_btree: invalid header geometry: node_size=%u32d record_size=%u16d\n",
-               node_sz, rec_sz);
-        raise E_inval;
-    }
-    var cum_max       = 0UL;
-    var nrec_node_sz  = 0UL;
-    var subtree_bytes = 1UL;
-    var level         = 0U;
-    var ptr_sz        = 0UL;
-    var max_int       = 0UL;
-    var thresh        = 0UL;
-
-    if (tree_depth > 1UH) {
-        /* Level 0: maximum records in a leaf node (10 bytes overhead, no ptrs) */
-        cum_max      = ((node_sz as uint<64>) - 10UL) / (rec_sz as uint<64>);
-        nrec_node_sz = global_bt2_nrec_in_node_bytes as uint<64>;
-        level        = 1U;
-        while (level < (tree_depth as uint<32>)) {
-            /* depth-1 pointers (level == 1, children are leaves) carry no
-             * subtree field; deeper pointers include the previous subtree_bytes */
-            ptr_sz = (global_sizeof_offsets as uint<64>) + nrec_node_sz;
-            if (level > 1U) {
-                ptr_sz = ptr_sz + subtree_bytes;
-            }
-            max_int = ((node_sz as uint<64>) - 10UL - ptr_sz) / ((rec_sz as uint<64>) + ptr_sz);
-            cum_max = (max_int + 1UL) * cum_max + max_int;
-            /* ceil(log256(cum_max)) */
-            subtree_bytes = 1UL;
-            thresh        = 256UL;
-            while (cum_max >= thresh) {
-                subtree_bytes = subtree_bytes + 1UL;
-                thresh        = thresh * 256UL;
-            }
-            level = level + 1U;
-        }
-        global_bt2_nrec_in_subtree_bytes = subtree_bytes as uint<8>;
-    }
+    var w = bt2_calc_widths(node_sz as uint<64>, rec_sz as uint<64>, tree_depth as uint<64>);
+    if (w.status != 0)
+        bt2_raise_bad_geometry(w.status, node_sz as uint<64>, rec_sz as uint<64>,
+                               tree_depth as uint<64>);
+    global_bt2_node_size          = node_sz;
+    global_bt2_record_size        = rec_sz;
+    global_bt2_nrec_in_node_bytes = w.node_bytes as uint<8>;
+    if (tree_depth > 1UH)
+        global_bt2_nrec_in_subtree_bytes = w.subtree_bytes as uint<8>;
 };
 
 /* ----------------------------------------------------------------------- *
@@ -306,7 +403,7 @@ type bt2_hdr = struct {
     byte     record_type   : set_bt2_type(record_type);         /* B-tree record type        */
     uint<32> node_size     : set_bt2_node_size(node_size);      /* Size of each node (bytes) */
     uint<16> record_size   : set_bt2_record_size(record_size);  /* Record size (bytes)   */
-    uint<16> depth         : set_bt2_depth(depth);              /* 0 = root is a leaf        */
+    uint<16> depth         : bt2_hdr_set_depth(depth);            /* 0 = root is a leaf        */
     byte     split_percent;                                     /* Node split threshold      */
     byte     merge_percent;                                     /* Node merge threshold      */
     byte[global_sizeof_offsets] root_addr_raw;                  /* Root node file address    */
@@ -607,9 +704,8 @@ type bt2_leaf = struct {
  *   global_v2btree_depth                (automatic from header; decrement
  *                                         by 1 for each level descended)
  *   global_v2btree_nrec                 (from parent or hdr.num_root_records)
- *   global_v2btree_nrec_in_node_bytes   (default 1; adjust if node holds
- *                                         more than 255 records)
- *   global_v2btree_nrec_in_subtree_bytes (default 4; only used when depth > 1)
+ *   global_bt2_nrec_in_node_bytes      (derived from the leaf capacity)
+ *   global_bt2_nrec_in_subtree_bytes   (selected by set_bt2_depth for depth > 1)
  *
  * The children union selects the correct child-pointer layout based on
  * global_v2btree_depth at the time of mapping:
@@ -746,9 +842,13 @@ fun print_v2_btree = (offset<uint<64>,B> off, uint<8> ndims = 0UB) void:
     /* Mapping hdr called set_v2btree_type/node_size/record_size/depth
      * via field constraints.  Compute the child-pointer field widths and
      * root record count, then recurse. */
-    set_bt2_nrec_size_from_hdr(hdr.node_size, hdr.record_size);
     set_bt2_nrec_subtree_size_from_hdr(hdr.node_size, hdr.record_size, hdr.depth);
     set_bt2_nrec(hdr.num_root_records);
+    /* An empty tree has no root node: never map one. */
+    if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) {
+        hdr._print;
+        return;
+    }
     /* Resolve dimensionality for chunk-index B-trees.  An explicit ndims
      * argument always wins; type 10 can otherwise self-derive it. */
     if (hdr.record_type == 10UB) {

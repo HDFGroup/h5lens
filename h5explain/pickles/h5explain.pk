@@ -1043,6 +1043,10 @@ fun h5explain_explain_v2_btree_hdr = void:
     printf("  node_size=%v, record_size=%v\n", hdr.node_size, hdr.record_size);
     printf("  depth=%v (%s)\n", hdr.depth,
            hdr.depth == 0UH ? "root is a leaf" : "root is internal");
+    if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) {
+        printf("  Empty tree: no root node is allocated.\n");
+        return;
+    }
     printf("  root_addr=%v\n", bytes_to_off(hdr.root_addr_raw));
     printf("  root_records=%v\n", hdr.num_root_records);
     printf("  total_records=%u64d\n", bytes_to_u64_le(hdr.total_nrec_raw));
@@ -2330,6 +2334,7 @@ fun h5explain_links_in_dense_btree = (offset<uint<64>,B> bt2_addr,
     set_bt2_nrec_subtree_size_from_hdr(hdr.node_size, hdr.record_size, hdr.depth);
     set_bt2_nrec(hdr.num_root_records);
 
+    if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) return 0UL;
     return h5explain_dense_links_in_v2_node(bytes_to_off(hdr.root_addr_raw),
                                             hdr.depth, hdr.num_root_records,
                                             hdr.record_type, fheap_addr,
