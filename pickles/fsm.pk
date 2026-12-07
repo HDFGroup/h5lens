@@ -66,7 +66,7 @@
  *     [node_count:sect_cnt_size][sect_size_val:sect_len_size]
  *     For each section in group:
  *       [sect_addr:sect_off_size][sect_type:1]
- *       [class serial data: 0 bytes for H5HF and H5MF clients]
+ *       [FIRST_ROW only: iblock_off:sect_off_size, row:2, column:2, count:2]
  *
  * Derived FSSE field widths (computed from FSHD fields):
  *   sect_off_size = (max_sect_addr + 7) / 8
@@ -79,7 +79,7 @@
  *   0 = H5FS_CLIENT_FHEAP_ID -- Fractal Heap sections
  *   1 = H5FS_CLIENT_FILE_ID  -- File space sections
  *
- * H5HF section types (serial_size = 0 for all):
+ * H5HF section types:
  *   0 = SINGLE     -- range of bytes within a direct block
  *   1 = FIRST_ROW  -- first range in an indirect block row
  *   2 = NORMAL_ROW -- ghost; not serialized
@@ -263,110 +263,105 @@ type fs_hdr = struct {
  * Must map fs_hdr first so that global_fshd_sect_size, global_fshd_sect_off_size,
  * global_fshd_sect_len_size, and global_fshd_sect_cnt_size are set.
  *
- * The entire FSSE allocation (sect_size bytes) is read as a raw byte array
- * and the variable-width section group records are decoded in _print.
- *
- * On-disk layout (H5FScache.c H5FS__cache_sinfo_serialize):
- *   [sig:4][ver:1][fspace_hdr_addr:O]
- *   --- repeating section groups ---
- *   [node_count:sect_cnt_size][sect_size_val:sect_len_size]
- *     [sect_addr:sect_off_size][sect_type:1]  (repeated node_count times)
- *   --- end of section groups ---
- *   [padding zeros (if any)]
- *   [chksum:4]   <- always at byte offset sect_size-4
+ * `records()` returns decoded sections; their positions are relative to the
+ * start of FSSE. The optional zero-filled gap before the checksum belongs
+ * to sect_size. Allocation slack beyond sect_size does not.
  * ----------------------------------------------------------------------- */
 
+type fs_section = struct {
+    uint<64> pos;
+    uint<64> addr;
+    byte sect_type;
+    uint<64> sect_size;
+    uint<64> iblock_off;
+    uint<16> start_row;
+    uint<16> start_col;
+    uint<16> num_entries;
+};
+
 type fs_sinfo = struct {
-    byte[global_fshd_sect_size] data;
+    var client = global_fshd_client_id;
+    var nsects = global_fshd_serial_sect_count;
+    var off_size = global_fshd_sect_off_size;
+    var len_size = global_fshd_sect_len_size;
+    var cnt_size = global_fshd_sect_cnt_size;
+    var prefix_size = 5UL + global_sizeof_offsets;
+    var used = global_fshd_sect_size;
+    var base = global_hdf5_base_addr;
+
+    byte[4] signature == ['F', 'S', 'S', 'E'];
+    byte version == 0;
+    byte[global_sizeof_offsets] fspace_hdr_addr_raw
+        : used >= prefix_size + 4UL && hdf5_bytes_fit_u64(fspace_hdr_addr_raw)
+          && bytes_to_u64_le(fspace_hdr_addr_raw) <= 0xffffffffffffffffUL - base;
+    byte[used >= prefix_size + 4UL ? used - prefix_size - 4UL : 0UL] data;
+    uint<32> chksum: lookup3_hashlittle(
+        byte[prefix_size + data'length] @ signature'ios : signature'offset, 0U) == chksum;
+
+    method records = fs_section[]:
+    {
+        var result = fs_section[]();
+        var pos = 0UL;
+        var end = data'length;
+        if (client > 1UB || off_size == 0UL || off_size > 8UL
+            || len_size == 0UL || cnt_size == 0UL) raise E_inval;
+        while (result'length < nsects) {
+            if (end - pos < cnt_size + len_size) raise E_inval;
+            var count = bytes_to_u64_le_at(data, pos, cnt_size);
+            pos += cnt_size;
+            var size = bytes_to_u64_le_at(data, pos, len_size);
+            pos += len_size;
+            if (count == 0UL || count > nsects - result'length) raise E_inval;
+            while (count > 0UL) {
+                if (end - pos < off_size + 1UL) raise E_inval;
+                var rec = fs_section {pos = prefix_size + pos, sect_size = size};
+                rec.addr = bytes_to_u64_le_at(data, pos, off_size);
+                pos += off_size;
+                rec.sect_type = data[pos++];
+                if (client == 1UB) {
+                    if (rec.sect_type > 2UB || rec.addr > 0xffffffffffffffffUL - base)
+                        raise E_inval;
+                    rec.addr += base;
+                } else if (rec.sect_type == 1UB) {
+                    /* H5HF__space_start copies man_dtable.cparam.max_index into
+                     * FSHD.max_sect_addr. Both offsets therefore use the owning
+                     * heap's ceil(max_index/8), not the file's address width. */
+                    if (end - pos < off_size + 6UL) raise E_inval;
+                    rec.iblock_off = bytes_to_u64_le_at(data, pos, off_size);
+                    pos += off_size;
+                    rec.start_row = bytes_to_u64_le_at(data, pos, 2UL) as uint<16>;
+                    rec.start_col = bytes_to_u64_le_at(data, pos + 2UL, 2UL) as uint<16>;
+                    rec.num_entries = bytes_to_u64_le_at(data, pos + 4UL, 2UL) as uint<16>;
+                    pos += 6UL;
+                } else if (rec.sect_type != 0UB) raise E_inval;
+                apush(result, rec);
+                count--;
+            }
+        }
+        while (pos < end) if (data[pos++] != 0UB) raise E_inval;
+        return result;
+    }
 
     method _print = void:
     {
-        if (global_fshd_sect_size < 9UL) {
-            printf("fs_sinfo: sect_size=%u64d is too small\n",
-                   global_fshd_sect_size);
-            return;
+        printf("fs_sinfo {\n  signature=FSSE\n  version=%u8d\n", version);
+        printf("  fspace_hdr_addr=%u64d\n", bytes_to_u64_le(fspace_hdr_addr_raw) + base);
+        var sections = records();
+        if (!sections'length) printf("  [no serializable sections]\n");
+        for (r in sections) {
+            global_fsm_last_section_addr = r.addr;
+            printf("  section at +%u64d: size=%u64d ", r.pos, r.sect_size);
+            if (client == 1UB)
+                printf("file_addr=%u64d (file/%s)", r.addr,
+                       r.sect_type == 0UB ? "simple" : r.sect_type == 1UB ? "small" : "large");
+            else if (r.sect_type == 0UB)
+                printf("heap_off=%u64d (fheap/single)", r.addr);
+            else
+                printf("heap_off=%u64d (fheap/first_row) iblock_off=%u64d start_row=%u16d start_col=%u16d num_entries=%u16d",
+                       r.addr, r.iblock_off, r.start_row, r.start_col, r.num_entries);
+            printf("\n");
         }
-        /* Verify signature "FSSE" */
-        if (data[0] != 0x46UB || data[1] != 0x53UB ||
-            data[2] != 0x53UB || data[3] != 0x45UB) {
-            printf("fs_sinfo: bad signature (expected FSSE, got %u8x%u8x%u8x%u8x)\n",
-                   data[0], data[1], data[2], data[3]);
-            return;
-        }
-
-        var off_sz      = global_sizeof_offsets  as uint<64>;
-        var fhdr_addr   = hdf5_addr_to_file_u64(bytes_to_u64_le_at(data, 5UL, off_sz));
-        var prefix_size = 5UL + off_sz;
-        var end_pos     = global_fshd_sect_size - 4UL;  /* checksum at last 4 bytes */
-        var pos         = prefix_size;
-        var nsects      = global_fshd_serial_sect_count;
-        var off_size    = global_fshd_sect_off_size;
-        var len_size    = global_fshd_sect_len_size;
-        var cnt_size    = global_fshd_sect_cnt_size;
-        var client      = global_fshd_client_id;
-
-        printf("fs_sinfo {\n");
-        printf("  signature=FSSE\n");
-        printf("  version=%u8d\n",          data[4]);
-        printf("  fspace_hdr_addr=%u64d\n", fhdr_addr);
-
-        if (nsects == 0UL) {
-            printf("  [no serializable sections]\n");
-        } else {
-            var sections_read = 0UL;
-            var grp           = 0UL;
-            while (sections_read < nsects
-                   && pos + cnt_size + len_size <= end_pos) {
-                var node_count    = bytes_to_u64_le_at(data, pos, cnt_size);
-                pos               = pos + cnt_size;
-                var sect_size_val = bytes_to_u64_le_at(data, pos, len_size);
-                pos               = pos + len_size;
-                printf("  section_group[%u64d]: count=%u64d sect_size=%u64d {\n",
-                       grp, node_count, sect_size_val);
-                var k = 0UL;
-                while (k < node_count
-                       && sections_read < nsects
-                       && pos + off_size + 1UL <= end_pos) {
-                    /* For client 0 (Fractal Heap) sect_addr is a heap-local
-                     * offset, not a file address -- see h5_frhp_fspace.pk's
-                     * heap_off handling of the identical field.  Only client 1
-                     * (File) sections carry an actual base-relative file
-                     * address that needs hdf5_addr_to_file_u64(). */
-                    var sa_raw = bytes_to_u64_le_at(data, pos, off_size);
-                    var sa     = client == 1UB ? hdf5_addr_to_file_u64(sa_raw) : sa_raw;
-                    global_fsm_last_section_addr = sa;
-                    pos    = pos + off_size;
-                    var st = data[pos] as uint<64>;
-                    pos    = pos + 1UL;
-                    printf("    section[%u64d]: addr=%u64d type=%u64d",
-                           k, sa, st);
-                    if (client == 0UB) {
-                        /* H5FS_CLIENT_FHEAP_ID */
-                        if      (st == 0UL) printf(" (fheap/single)");
-                        else if (st == 1UL) printf(" (fheap/first_row)");
-                        else if (st == 2UL) printf(" (fheap/normal_row)");
-                        else if (st == 3UL) printf(" (fheap/indirect)");
-                        else                printf(" (fheap/unknown)");
-                    } else if (client == 1UB) {
-                        /* H5FS_CLIENT_FILE_ID */
-                        if      (st == 0UL) printf(" (file/simple)");
-                        else if (st == 1UL) printf(" (file/small)");
-                        else if (st == 2UL) printf(" (file/large)");
-                        else                printf(" (file/unknown)");
-                    }
-                    printf("\n");
-                    k             = k + 1UL;
-                    sections_read = sections_read + 1UL;
-                }
-                printf("  }\n");
-                grp = grp + 1UL;
-            }
-        }
-
-        var ck = bytes_to_u64_le_at(data, global_fshd_sect_size - 4UL, 4UL)
-                 as uint<32>;
-        printf("  chksum=%u32d\n", ck);
-        printf("}\n");
+        printf("  chksum=%u32d\n}\n", chksum);
     }
 };
 
