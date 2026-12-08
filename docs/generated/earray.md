@@ -38,6 +38,18 @@ Block structures.
 block pages appended immediately after the data block prefix in the
 file.  All pages within one data block hold the same number of elements.
 
+**Sparse arrays:** each secondary block carries one page-initialisation
+bitmask of `ndblks × ⌈npages / 8⌉` bytes.  It is one dense bit string:
+page *p* of data block *k* is bit *k* × npages + *p*, and the bits of
+adjacent data blocks share bytes when npages is below 8.  Bits are most
+significant bit first within each byte: bit 0 is `0x80` of byte 0.  A clear bit means the page was never
+written and is not chunk records.  Every page slot is still allocated, so
+page *p* lies at (end of data block prefix) + *p* × (page size) whether or
+not earlier pages are initialised.  `print_ea` prints only initialised
+pages and reports the rest as skipped.  Data blocks reached directly from
+the index block have no bitmask, so all their pages are printed.  An
+undefined index block address prints as an empty array.
+
 **Client IDs:**
 
 | ID | Name                   | Element layout                                         |
@@ -136,7 +148,7 @@ Extensible Array secondary block (signature 'EASB'). Manages the data blocks for
 | Client ID | `client_id` | Element class (mirrors `ea_hdr.client_id`). |
 | Header Address Raw | `hdr_addr_raw` | Back-pointer: file address of the Extensible Array header (`sizeof_offsets` bytes). |
 | Block Off Raw | `block_off_raw` | Array-element offset of the first element reachable via this secondary block (`global_ea_arr_off_size` bytes = ⌈max_nelmts_bits / 8⌉). |
-| Page Init Flags | `page_init_flags` | Page-initialisation bitmask for the data blocks managed by this secondary block (`global_ea_sblk_total_page_init_size` bytes = `ndblks × ⌈dblk_npages / 8⌉`). Zero-length when the data blocks in this group are not paged. |
+| Page Init Flags | `page_init_flags` | Page-initialisation bitmask for the data blocks managed by this secondary block (`global_ea_sblk_total_page_init_size` bytes = `ndblks × ⌈dblk_npages / 8⌉`). Zero-length when the data blocks in this group are not paged. Dense bit string: page p of data block k is bit k × npages + p, most significant bit first within each byte. |
 | Dblk Addrs | `dblk_addrs` | `global_ea_sblk_ndblks × sizeof_offsets` byte array of data block file addresses for this secondary block group. HADDR_UNDEF entries indicate unallocated data blocks. |
 | Chksum | `chksum` | Jenkins lookup3 checksum of all preceding secondary block bytes. |
 
