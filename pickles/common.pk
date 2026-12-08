@@ -149,10 +149,9 @@ fun bytes_to_u64_le_at = (byte[] raw, uint<64> off, uint<64> n) uint<64>:
  * 8 bytes. Use hdf5_bytes_fit_u64() first if the high bytes might be
  * nonzero and matter.
  *
- * This returns the raw, base-relative value as stored on disk -- it does
- * NOT translate an address. Reach for hdf5_addr_to_file_u64() or
- * bytes_to_off() instead when the result is going to be used as an actual
- * file offset (printed as one, or mapped with @). */
+ * This returns the stored integer without address translation. For a file
+ * pointer, use hdf5_addr_to_file_u64() on the decoded value or bytes_to_off()
+ * on the raw bytes. The stored EOF is absolute, not a file pointer. */
 fun bytes_to_u64_le = (byte[] raw) uint<64>:
 {
     return bytes_to_u64_le_at(raw, 0UL, raw'length as uint<64>);
@@ -188,8 +187,9 @@ fun reset_global_hdf5_declared_eof = int:
 /* The core address-translation primitive for this whole shared format
  * layer: every other pickle that loads common.pk relies on it.
  *
- * Root, extension and other metadata pointers are base-relative. Heap-local
- * offsets are not file addresses and must not pass through this helper.
+ * Root, extension and other metadata pointers are relative to the located
+ * HDF5 signature. Heap-local offsets are not file addresses and must not
+ * pass through this helper.
  * `addr` here is that raw, base-relative uint64 -- already decoded (see
  * bytes_to_u64_le()/bytes_to_u64_le_at()), not raw bytes. The return value
  * is the physical byte offset in the actual file: safe to print as a
