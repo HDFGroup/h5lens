@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Check end-of-file and root addresses when an HDF5 user block moves."""
+"""Check end-of-file and root addresses when an HDF5 user block moves.
 
+Two layers are exercised on the same h5py-built images: the shared pickles are
+probed directly, then the real h5policy command is run on the files.
+"""
+
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +15,7 @@ import tempfile
 import h5py
 
 PICKLES = Path(__file__).resolve().parents[1]
+H5POLICY = PICKLES.parent / "h5policy" / "tools" / "h5policy"
 TAIL = b"\xa5" * 37
 PROBE = r"""
 load "common.pk";
@@ -51,6 +57,86 @@ def run(poke, path, alt):
     return out, r
 
 
+def run_policy(poke, path):
+    # The wrapper starts whichever poke is first on PATH, so put the one under test first.
+    env = dict(os.environ, PATH=str(Path(poke).resolve().parent) + os.pathsep + os.environ.get("PATH", ""))
+    r = subprocess.run([str(H5POLICY), "--profile", "untrusted-strict", str(path)],
+                       capture_output=True, text=True, timeout=90, env=env)
+    try:
+        report = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        report = None
+    return r, report
+
+
+def libhdf5_opens(path):
+    try:
+        with h5py.File(path, "r") as f:
+            return "g" in f
+    except OSError:
+        return False
+
+
+def policy_cases(plain, created):
+    """name: (image, decision, exit code, required finding codes, declared EOA, trailing bytes)."""
+    junk = bytes(range(256)) * 2
+    filled = junk + created[512:]
+    n_plain, n_created = len(plain), len(created)
+    mid = 512 + (n_created - 512) // 2
+    return {
+        # Normal files: the stored EOF is the file length, with and without a user block.
+        "ordinary": (plain, "accept", 0, (), n_plain, 0),
+        "created": (created, "accept", 0, (), n_created, 0),
+        "created_filled": (filled, "accept", 0, (), n_created, 0),
+        # Bytes after the stored EOF are not part of the address space and are not an error.
+        "trailing_ordinary": (plain + TAIL, "accept", 0, (), n_plain, len(TAIL)),
+        "trailing_created": (created + TAIL, "accept", 0, (), n_created, len(TAIL)),
+        # The superblock moved relative to its stored base address.
+        "prefix_added": (junk + plain, "accept", 0, (), n_plain + 512, 0),
+        "prefix_removed": (created[512:] + TAIL, "accept", 0, (), n_created - 512, len(TAIL)),
+        "truncated_relocated": (junk + plain[:-1], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_plain + 512, 0),
+        # The file really is shorter than its stored EOF.
+        "truncated_ordinary": (plain[:-40], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_plain, 0),
+        "truncated_created": (created[:-40], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_created, 0),
+        "truncated_by_one": (created[:-1], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_created, 0),
+        "truncated_midway": (created[:mid], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_created, 0),
+    }
+
+
+def check_policy(poke, d, libver, plain, created):
+    bad = 0
+    for name, (img, decision, code, required, eoa, trailing) in policy_cases(plain, created).items():
+        p = d / f"policy_{libver}_{name}.h5"
+        p.write_bytes(img)
+        r, report = run_policy(poke, p)
+        problems = []
+        if report is None:
+            problems.append(f"no JSON report (exit {r.returncode}): {r.stderr[-200:]!r}")
+        else:
+            geometry = report.get("geometry", {})
+            codes = [f.get("code") for f in report.get("findings", [])]
+            if report.get("decision") != decision or r.returncode != code:
+                problems.append(f"decision {report.get('decision')} exit {r.returncode}, want {decision} {code}")
+            if geometry.get("physical_bytes") != len(img):
+                problems.append(f"physical_bytes {geometry.get('physical_bytes')} != {len(img)}")
+            if eoa is not None and geometry.get("declared_eoa") != eoa:
+                problems.append(f"declared_eoa {geometry.get('declared_eoa')} != {eoa}")
+            if trailing is not None and geometry.get("trailing_bytes") != trailing:
+                problems.append(f"trailing_bytes {geometry.get('trailing_bytes')} != {trailing}")
+            if decision == "accept" and codes:
+                problems.append(f"unexpected findings {codes}")
+            missing = [c for c in required if c not in codes]
+            if missing:
+                problems.append(f"missing findings {missing}, got {codes}")
+        if name.startswith(("truncated",)) and libhdf5_opens(p):
+            problems.append("libhdf5 opened a file the policy treats as truncated")
+        if decision == "accept" and not libhdf5_opens(p):
+            problems.append("libhdf5 could not open a normal file")
+        print("FAIL" if problems else "PASS", libver, "policy", name, "; ".join(problems))
+        bad += bool(problems)
+    return bad
+
+
 def main(poke):
     bad = 0
     with tempfile.TemporaryDirectory() as d:
@@ -85,6 +171,7 @@ def main(poke):
                 if not ok:
                     bad += 1
                     print(r.stdout[-300:], r.stderr[-300:])
+            bad += check_policy(poke, d, libver, plain, created)
     return 1 if bad else 0
 
 
