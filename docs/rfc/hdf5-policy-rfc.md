@@ -1652,7 +1652,7 @@ while the `strict` open is still in force, an open under a different policy fail
 by the match-or-fail rule (Section 3.2; Example [A.5.1](#ex-a51)). The second
 open does not rely on what the inspection found: the file could be replaced
 between the two opens, for example by one whose external storage points at
-`/home/u/.ssh/id_rsa`. `confined` checks every reference again when it is used,
+`/root/.ssh/id_rsa`. `confined` checks every reference again when it is used,
 so that read is still refused. Reopening under `legacy` because the inspection
 looked clean would not be safe.
 
@@ -1715,7 +1715,7 @@ flag; Example [A.5.5](#ex-a55).) `H5Fget_access_plist` reports the policy in for
 
 A service opens an uploaded file read-write, to record that it has reviewed it.
 The upload has a dataset `/notes` whose external storage the uploader set to
-`/home/svc/.ssh/authorized_keys`.
+`/var/lib/svc/.ssh/authorized_keys`.
 
 ```c
 H5Pset_policy_profile(fapl, H5_POLICY_STRICT, NULL);
@@ -1851,10 +1851,10 @@ A custom value with `allowed_path_prefix = "/dev/shm"` is rejected the same way
 (Section 3.3).
 
 The same holds when the root only reaches `/dev` through a symbolic link. If
-`/home/u/scratch` is a symlink to `/dev/shm`, the setter accepts
-`/home/u/scratch`, because it checks the root as written. But when a file is
-opened, the root resolves to `/dev/shm`, and every reference that needs it is
-refused, as for a root that cannot be opened (Section 3.4; Example [A.3.2](#ex-a32)).
+`/data/scratch` is a symlink to `/dev/shm`, the setter accepts `/data/scratch`,
+because it checks the root as written. But when a file is opened, the root
+resolves to `/dev/shm`, and every reference that needs it is refused, as for a
+root that cannot be opened (Section 3.4; Example [A.3.2](#ex-a32)).
 
 #### <a id="ex-a35"></a>A.3.5 A symlink cannot route around the deny list
 
@@ -1863,17 +1863,17 @@ storage allowed, no prefix. It receives a dataset as a tarball and unpacks it,
 and unpacking recreates a symbolic link the tarball contains:
 
 ```text
-/home/u/data/job.h5
-/home/u/data/env -> /proc/self/environ
+/data/in/job.h5
+/data/in/env -> /proc/self/environ
 ```
 
-A dataset `/notes` in `job.h5` names `/home/u/data/env` as its external storage.
+A dataset `/notes` in `job.h5` names `/data/in/env` as its external storage.
 `/proc/self/environ` holds the reading process's environment variables, which
 often include secrets such as cloud credentials; reading it is the attack of
 Section 1.1.
 
 ```c
-hid_t f = H5Fopen("/home/u/data/job.h5", H5F_ACC_RDONLY, fapl);
+hid_t f = H5Fopen("/data/in/job.h5", H5F_ACC_RDONLY, fapl);
 hid_t d = H5Dopen2(f, "/notes", H5P_DEFAULT);
 H5Dread(d, H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf);
                                   /* fails: policy denial */
@@ -1881,7 +1881,7 @@ H5Dread(d, H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf);
 
 | Step | Without the symlink rule | With it (this RFC) |
 | --- | --- | --- |
-| the deny-list check sees | `/home/u/data/env`: no `/proc`, passes | the same: passes |
+| the deny-list check sees | `/data/in/env`: no `/proc`, passes | the same: passes |
 | the symlink check | (none) | `env` is a symlink and there is no prefix: refused |
 | the operating system opens | `/proc/self/environ`, by following the link | nothing |
 | the read returns | the process's environment variables | the policy-denial error |
@@ -1918,7 +1918,7 @@ H5Fopen("/srv/jobs/17/data", H5F_ACC_RDONLY, fapl);
 | Member file names recorded in the file | What happens |
 | --- | --- |
 | `/srv/jobs/17/data-s.h5`, `/srv/jobs/17/data-r.h5`, … | the open succeeds |
-| `/srv/jobs/17/../../../home/u/x-%s.h5` | the open fails: canonicalizes outside the root |
+| `/srv/jobs/17/../../../root/x-%s.h5` | the open fails: canonicalizes outside the root |
 | `/dev/shm/x-%s.h5` | the open fails: on the deny list |
 
 **Result.** Member files are checked like any other file reference, but because
@@ -2112,7 +2112,7 @@ a file through it under `strict`.
 #### <a id="ex-a56"></a>A.5.6 A virtual dataset
 
 A file has a virtual dataset `/v` whose data comes from two source files:
-`/srv/jobs/17/part1.h5` and `/home/u/private/results.h5`.
+`/srv/jobs/17/part1.h5` and `/data/private/results.h5`.
 
 ```c
 H5Pset_policy_profile(fapl, H5_POLICY_CONFINED, "/srv/jobs/17");
@@ -2120,7 +2120,8 @@ hid_t f = H5Fopen("/srv/jobs/17/v.h5", H5F_ACC_RDONLY, fapl);
 hid_t v = H5Dopen2(f, "/v", H5P_DEFAULT);             /* succeeds: inspection */
 hid_t dcpl = H5Dget_create_plist(v);
 H5Pget_virtual_count(dcpl, &n);                       /* n == 2 */
-H5Pget_virtual_filename(dcpl, 1, name, sizeof(name)); /* "/home/u/private/results.h5" */
+H5Pget_virtual_filename(dcpl, 1, name, sizeof(name));
+                                      /* name == "/data/private/results.h5" */
 ```
 
 | Read | What happens |
