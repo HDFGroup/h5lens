@@ -417,8 +417,9 @@ fun h5policy_set_super_extent = (byte[] base_raw, byte[] eof_raw, off64 loc,
         h5policy_emit_error("H5_CORRUPT_BASE_ADDRESS_MISMATCH", "corrupt", loc,
                             "superblock", "stored base is not a legal superblock location");
     h5policy_eof = 0UL;
-    h5policy_has_eof = 1;
-    if (!set_global_hdf5_declared_eof(eof_raw))
+    h5policy_has_eof = set_global_hdf5_declared_eof(eof_raw);
+    h5policy_invalid_eof = !h5policy_has_eof;
+    if (h5policy_invalid_eof)
         h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE", "corrupt", loc,
                             "superblock", "invalid stored end-of-file extent");
     else {

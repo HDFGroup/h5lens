@@ -83,7 +83,7 @@ def policy_cases(plain, created):
     filled = junk + created[512:]
     n_plain, n_created = len(plain), len(created)
     mid = 512 + (n_created - 512) // 2
-    return {
+    cases = {
         # Normal files: the stored EOF is the file length, with and without a user block.
         "ordinary": (plain, "accept", 0, (), n_plain, 0),
         "created": (created, "accept", 0, (), n_created, 0),
@@ -101,6 +101,17 @@ def policy_cases(plain, created):
         "truncated_by_one": (created[:-1], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_created, 0),
         "truncated_midway": (created[:mid], "reject_corrupt", 2, ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), n_created, 0),
     }
+    # The legacy superblock has no checksum. Change only its stored EOF
+    # to the stored base, leaving no positive extent to relocate.
+    if created[512 + 8] == 0:
+        width = created[512 + 13]
+        base = 512 + 24
+        eof = base + 2 * width
+        invalid = bytearray(created)
+        invalid[eof:eof + width] = created[base:base + width]
+        cases["invalid_extent"] = (invalid, "reject_corrupt", 2,
+                                   ("H5_CORRUPT_OFFSET_OUT_OF_FILE",), None, None)
+    return cases
 
 
 def check_policy(poke, d, libver, plain, created):
@@ -119,9 +130,11 @@ def check_policy(poke, d, libver, plain, created):
                 problems.append(f"decision {report.get('decision')} exit {r.returncode}, want {decision} {code}")
             if geometry.get("physical_bytes") != len(img):
                 problems.append(f"physical_bytes {geometry.get('physical_bytes')} != {len(img)}")
-            if eoa is not None and geometry.get("declared_eoa") != eoa:
+            if eoa is None and geometry.get("effective_ceiling") != 0:
+                problems.append("invalid extent must leave a zero walk ceiling")
+            if "declared_eoa" not in geometry or geometry["declared_eoa"] != eoa:
                 problems.append(f"declared_eoa {geometry.get('declared_eoa')} != {eoa}")
-            if trailing is not None and geometry.get("trailing_bytes") != trailing:
+            if "trailing_bytes" not in geometry or geometry["trailing_bytes"] != trailing:
                 problems.append(f"trailing_bytes {geometry.get('trailing_bytes')} != {trailing}")
             if decision == "accept" and codes:
                 problems.append(f"unexpected findings {codes}")
