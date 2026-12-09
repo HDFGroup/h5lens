@@ -502,6 +502,17 @@ if(POKE_EXECUTABLE AND H5POLICY_H5PY_RC EQUAL 0)
     # exists instead.
     set_tests_properties(cache_image_docs_regression PROPERTIES
         DEPENDS h5policy_regression)
+    # Issue #113: h5py-built user-block images, mapped by the shared pickles and
+    # run through h5policy.  Measured about 37s unloaded (22 h5policy runs plus
+    # 8 pickle probes), so the ceiling leaves room for parallel CTest load.
+    add_test(
+        NAME userblock_stored_eof_regression
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/check_userblock_eof.py"
+                "${POKE_EXECUTABLE}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(userblock_stored_eof_regression PROPERTIES TIMEOUT 300)
     add_test(
         NAME h5patch_regression
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/h5patch/tests/run.sh"

@@ -92,7 +92,7 @@ expect_ref("nested_token_overrun_is_bounded", global_gheap_last_obj_size == 7UL)
  * trailing length field) -- reused as-is since an H5R_ATTR blob interprets
  * the 2 bytes after the token as name_len rather than fn_len. */
 set_global_hdf5_base_addr([0UB, 2UB, 0UB, 0UB]);
-set_global_hdf5_declared_eof([0UB, 16UB, 0UB, 0UB]); /* exclusive offset 4608 */
+set_global_hdf5_declared_eof([0UB, 18UB, 0UB, 0UB]); /* exclusive offset 4608 */
 byte[40] @ ios : 1024#B = [
     'G', 'C', 'O', 'L', 1UB, 0UB, 0UB, 0UB, 40UB, 0UB, 0UB, 0UB,
     0UB, 0UB, 0UB, 0UB,
