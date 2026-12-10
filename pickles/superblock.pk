@@ -81,11 +81,18 @@ fun locate_superblock = (int<32> ios) uint<64>:
     }
 }
 
+/* Do not inherit address state from a previous mapping in this session. */
+fun reset_superblock_addresses = int:
+{
+    reset_global_hdf5_base_addr();
+    return reset_global_hdf5_declared_eof();
+}
+
 /* The HDF5 file superblock */
 type superblock =
     struct {
         byte[8] signature == H5_FORMAT_FILE_SIGNATURE;
-        byte super_vers: super_vers < 4 && reset_global_hdf5_declared_eof();
+        byte super_vers: super_vers < 4 && reset_superblock_addresses();
 
         union  {
 
@@ -107,7 +114,7 @@ type superblock =
                 uint<16> res3: res3 == 0 if super_vers == 1;    /* Reserved */
 
                 byte[global_sizeof_offsets] base_addr_raw:
-                    set_global_hdf5_base_addr(base_addr_raw);   /* Base address */
+                    set_global_hdf5_base_addr(base_addr_raw, signature'offset /#B);
                 byte[global_sizeof_offsets] fs_info_addr_raw;   /* Address of file free space info */
                 byte[global_sizeof_offsets] eof_addr_raw:
                     set_global_hdf5_declared_eof(eof_addr_raw); /* End of file address */
@@ -129,7 +136,7 @@ type superblock =
                 } status_flags;
 
                 byte[global_sizeof_offsets] base_addr_raw:
-                    set_global_hdf5_base_addr(base_addr_raw);   /* Base address */
+                    set_global_hdf5_base_addr(base_addr_raw, signature'offset /#B);
                 byte[global_sizeof_offsets] ext_addr_raw;       /* Superblock extension address */
                 byte[global_sizeof_offsets] eof_addr_raw:
                     set_global_hdf5_declared_eof(eof_addr_raw); /* End of file address */

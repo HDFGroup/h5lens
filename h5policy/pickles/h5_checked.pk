@@ -27,6 +27,8 @@
    address-past-boundary class; caught by the structure-aware fuzzer).  */
 var h5policy_eof = 0UL;
 var h5policy_has_eof = 0;
+/* A rejected extent is unknown for reporting but permits no walk. */
+var h5policy_invalid_eof = 0;
 
 /* Effective address ceiling: the tighter of the declared EOF and the physical
    image size.  A truncated file (EOF > physical) is rejected separately at
@@ -34,6 +36,7 @@ var h5policy_has_eof = 0;
 fun h5policy_ceiling = (int ios) uint<64>:
 {
     var physical = iosize(ios)/#B;
+    if (h5policy_invalid_eof) return 0UL;
     if (h5policy_has_eof && h5policy_eof < physical)
         return h5policy_eof;
     return physical;
