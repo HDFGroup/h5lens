@@ -58,4 +58,34 @@ check_leaf(bottom.children.d1[0], 1UL, 9UL, 0UL);
 var empty_hdr = bt2_hdr @ 9791#B;
 check_bt(bt2_root_is_empty(empty_hdr.root_addr_raw, empty_hdr.num_root_records), "empty root");
 print_v2_btree(9791#B);
+/* bt2_root_state classifies without raising; bt2_root_is_empty stays strict. */
+var undef8 = [0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB];
+var def8   = [0x40UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+check_bt(bt2_root_state(def8, 3UH) == 0, "root state non-empty");
+check_bt(bt2_root_state(undef8, 0UH) == 1, "root state empty");
+check_bt(bt2_root_state(undef8, 3UH) == -1, "root state undef addr, records");
+check_bt(bt2_root_state(def8, 0UH) == -1, "root state defined addr, no records");
+fun root_is_empty_raises = (byte[] a, uint<16> n) int: {
+    try { bt2_root_is_empty(a, n); return 0; }
+    catch if E_inval { return 1; }
+};
+check_bt(root_is_empty_raises(undef8, 3UH), "root_is_empty raises on undef+records");
+check_bt(root_is_empty_raises(def8, 0UH), "root_is_empty raises on addr+no records");
+check_bt(!root_is_empty_raises(undef8, 0UH), "root_is_empty accepts empty");
+
+/* Degenerate depths report a status but still fill subtree_bytes. */
+var w_ok = bt2_calc_widths(3850UL, 15UL, 2UL);
+check_bt(w_ok.status == 0 && w_ok.leaf_max == 256UL && w_ok.node_bytes == 2UL,
+         "leaf-capacity counter width");
+/* node 50 / record 40: leaf_max 1, pointer 9 bytes, max_int 0 at level 1. */
+var w_zero = bt2_calc_widths(50UL, 40UL, 2UL);
+check_bt(w_zero.status == 2 && w_zero.leaf_max == 1UL
+         && w_zero.subtree_bytes == bt2_limit_enc_size(w_zero.leaf_max),
+         "max_int == 0 status and subtree_bytes");
+/* node 12 / record 1: leaf_max 2, pointer 9 >= avail 2. */
+var w_room = bt2_calc_widths(12UL, 1UL, 2UL);
+check_bt(w_room.status == 2 && w_room.subtree_bytes == 0UL, "no-room status");
+/* Tiny records and a big node overflow uint64 within the depth loop. */
+var w_ovf = bt2_calc_widths(65536UL, 1UL, 40UL);
+check_bt(w_ovf.status == 3 && w_ovf.subtree_bytes == 8UL, "overflow status and subtree_bytes");
 printf("Native B-tree geometry: PASS\n");

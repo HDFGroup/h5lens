@@ -136,65 +136,6 @@ fun h5policy_chunkindex_verify_trailing_checksum = (int ios, H5PolicyProfile pro
     return 1;
 }
 
-/* Number of bytes used for the records-in-child counter in every v2 B-tree
-   pointer.  libhdf5 derives this from the maximum LEAF capacity, not from the
-   smaller internal-node capacity. */
-fun h5policy_chunk_bt2_nrec_bytes = (uint<64> node_size,
-                                     uint<64> record_size) uint<64>:
-{
-    var max_nrec = (node_size - 10UL) / record_size;
-    var bytes = 1UL;
-    var threshold = 256UL;
-    while (max_nrec >= threshold)
-        {
-            bytes = bytes + 1UL;
-            threshold = threshold * 256UL;
-        }
-    return bytes;
-}
-
-/* Width of the records-in-subtree counter for a child pointer.  LEVEL is the
-   child's depth (zero for a leaf).  This is H5B2's cumulative maximum
-   recurrence, with saturation before any uint64 multiplication can wrap. */
-fun h5policy_chunk_bt2_subtree_bytes = (uint<64> node_size,
-                                        uint<64> record_size,
-                                        uint<64> level) uint<64>:
-{
-    if (level == 0UL)
-        return 0UL;
-
-    var o = global_sizeof_offsets as uint<64>;
-    var nrec_bytes = h5policy_chunk_bt2_nrec_bytes(node_size, record_size);
-    var cum_max = (node_size - 10UL) / record_size;
-    var subtree_bytes = 0UL;
-    var u64_max = 0xffffffffffffffffUL;
-    var current = 1UL;
-    while (current <= level)
-        {
-            var ptr_size = o + nrec_bytes + subtree_bytes;
-            if (node_size < 10UL + ptr_size)
-                return subtree_bytes;
-            var max_internal = (node_size - 10UL - ptr_size)
-                               / (record_size + ptr_size);
-            if (max_internal != 0UL
-                && cum_max > (u64_max - max_internal) / (max_internal + 1UL))
-                return 8UL;
-            cum_max = ((max_internal + 1UL) * cum_max) + max_internal;
-            subtree_bytes = 1UL;
-            var threshold = 256UL;
-            while (cum_max >= threshold)
-                {
-                    if (subtree_bytes >= 8UL
-                        || threshold > u64_max / 256UL)
-                        return 8UL;
-                    subtree_bytes = subtree_bytes + 1UL;
-                    threshold = threshold * 256UL;
-                }
-            current = current + 1UL;
-        }
-    return subtree_bytes;
-}
-
 /* Per-node record decoder.  The engine calls this once for every reached node
    with (ios, profile, records_addr, nrec, file_size, object); a client wraps
    its own decoder in a closure that captures record_type, record_size, and any
@@ -323,11 +264,9 @@ fun h5policy_walk_v2_btree_node = (
         { h5policy_bt2_walk_valid = 0; return ctx; }
 
     var o = global_sizeof_offsets as uint<64>;
-    var nrec_bytes = h5policy_chunk_bt2_nrec_bytes(node_size, record_size);
-    var subtree_bytes = node_depth > 1UL
-                        ? h5policy_chunk_bt2_subtree_bytes(
-                              node_size, record_size, node_depth - 1UL)
-                        : 0UL;
+    var widths = bt2_calc_widths(node_size, record_size, node_depth);
+    var nrec_bytes = widths.node_bytes;
+    var subtree_bytes = widths.subtree_bytes;
     var ptr_size = o + nrec_bytes + subtree_bytes;
     var capacity = (node_size - 10UL) / record_size;
     if (node_depth > 0UL)

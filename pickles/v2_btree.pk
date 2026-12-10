@@ -188,11 +188,16 @@ fun bt2_calc_widths = (uint<64> node_sz, uint<64> rec_sz, uint<64> depth) bt2_wi
         var ptr = sa + nb;
         if (level > 1UL)
             ptr = ptr + sub;
-        if (ptr >= avail) { w.status = 2; return w; }
+        if (ptr >= avail) { w.status = 2; w.subtree_bytes = sub; return w; }
         var max_int = (avail - ptr) / (rec_sz + ptr);
-        if (max_int == 0UL) { w.status = 2; return w; }
+        if (max_int == 0UL) {
+            w.status = 2;
+            w.subtree_bytes = bt2_limit_enc_size(cum);
+            return w;
+        }
         if (cum > (0xFFFFFFFFFFFFFFFFUL - max_int) / (max_int + 1UL)) {
             w.status = 3;
+            w.subtree_bytes = 8UL;
             return w;
         }
         cum   = (max_int + 1UL) * cum + max_int;
@@ -222,13 +227,21 @@ fun bt2_raise_bad_geometry = (int status, uint<64> node_sz, uint<64> rec_sz,
  * undefined (all 0xFF) and the root record count zero. Test this pair
  * before mapping bt2_leaf / bt2_internal at the root.
  *   if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) ...   */
+fun bt2_root_state = (byte[] root_addr_raw, uint<16> num_root_records) int:
+{
+    /* 0 non-empty, 1 empty, -1 inconsistent.  A missing address alone is not
+     * an empty tree: a nonzero count there (or a defined address with a zero
+     * count) means the header is inconsistent.  Never raises.  */
+    var undef = is_undef_bytes(root_addr_raw);
+    if (undef != (num_root_records == 0UH)) return -1;
+    return undef ? 1 : 0;
+};
+
 fun bt2_root_is_empty = (byte[] root_addr_raw, uint<16> num_root_records) int:
 {
-    /* A missing address alone is not an empty tree. A nonzero count there
-     * means the header is inconsistent, not that the records can be skipped. */
-    var undef = is_undef_bytes(root_addr_raw);
-    if (undef != (num_root_records == 0UH)) raise E_inval;
-    return undef;
+    var state = bt2_root_state(root_addr_raw, num_root_records);
+    if (state < 0) raise E_inval;
+    return state;
 };
 
 fun set_bt2_type = (uint<8> t) int:
