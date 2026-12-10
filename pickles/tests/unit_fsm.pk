@@ -38,7 +38,7 @@ fun fsse_bytes = byte[]:
 set_global_sizeof_offsets(4UB);
 set_global_sizeof_lengths(4UB);
 set_global_hdf5_base_addr([0UB, 2UB, 0UB, 0UB]);          /* base_addr=512 */
-set_global_hdf5_declared_eof([0UB, 16UB, 0UB, 0UB]);      /* exclusive offset 4608 */
+set_global_hdf5_declared_eof([0UB, 0UB, 1UB, 0UB]);       /* 65536 */
 
 var ios = open("*unit-fsm*");
 

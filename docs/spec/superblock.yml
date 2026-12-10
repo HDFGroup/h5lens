@@ -20,11 +20,13 @@ intro: |
   address and adds a checksum. Version 3 additionally restricts which
   bits of the consistency flags field may be set.
 
-  Mapping a superblock records its declared end-of-file address as the
-  logical range for subsequent metadata decoding. Addresses and address/
-  size pairs checked by other pickles are rejected when they point at or
-  extend beyond that exclusive bound; this remains independent of any
-  surplus bytes exposed by a file driver.
+  Root and extension pointers are relative to the located signature. The
+  stored EOF, in contrast, is absolute in the file as written. If a user
+  block was added or removed later, the mapped EOF is the signature offset
+  plus the difference between the stored EOF and the stored base. It is an
+  exclusive bound, independent of any surplus bytes exposed by a driver.
+  Heap-local offsets are not file pointers, and all-ones address fields
+  denote undefined addresses rather than locations to translate.
 
 layouts:
   - title: "Superblock (Versions 0 and 1)"
