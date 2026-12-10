@@ -217,6 +217,122 @@ print_fsm(9000#B);
 expect_fsm("file_client_section_addr_is_rebased",
            global_fsm_last_section_addr == 512UL + 4UL);
 
+/* Test 9: non-strict (@!) _print never raises on a damaged list; records()
+ * on the same mapping stays strict. */
+fun print_nonstrict = (uint<64> base) int:
+{
+    try {
+        var h = fs_hdr @ (base#B);
+        var s = fs_sinfo @! ((base + 100UL)#B);
+        s._print;
+        return 1;
+    } catch {
+        return 0;
+    }
+}
+
+fun strict_rejects = (uint<64> base) int:
+{
+    try {
+        var h = fs_hdr @ (base#B);
+        var s = fs_sinfo @! ((base + 100UL)#B);
+        var r = s.records();
+        return 0;
+    } catch {
+        return 1;
+    }
+}
+
+{
+    var good = fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB);
+    var dirty = good + [0x77UB];
+
+    place(10000UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 9UB)));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_unknown_type_no_raise", print_nonstrict(10000UL) == 1);
+    expect_fsm("nonstrict_unknown_type_prints_first", global_fsm_last_section_addr == 0x2010UL);
+    expect_fsm("nonstrict_unknown_type_records_raise", strict_rejects(10000UL) == 1);
+
+    place(10300UL, 0UB, 2UB, [17UB, 0UB], seal(good[0UL:30UL]));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_truncated_no_raise", print_nonstrict(10300UL) == 1);
+    expect_fsm("nonstrict_truncated_prints_first", global_fsm_last_section_addr == 0x2010UL);
+    expect_fsm("nonstrict_truncated_records_raise", strict_rejects(10300UL) == 1);
+
+    place(10600UL, 0UB, 2UB, [17UB, 0UB], seal(dirty));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_trailing_no_raise", print_nonstrict(10600UL) == 1);
+    expect_fsm("nonstrict_trailing_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_trailing_records_raise", strict_rejects(10600UL) == 1);
+
+    /* (a) sealed bad signature: checksum is valid over the bad bytes */
+    var bad = ['B', 'A', 'D', '!'] + good[4UL:good'length];
+    place(10900UL, 0UB, 2UB, [17UB, 0UB], seal(bad));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_sig_no_raise", print_nonstrict(10900UL) == 1);
+    expect_fsm("nonstrict_bad_sig_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_sig_strict_map_rejects", rejected(10900UL) == 1);
+
+    /* (b) good signature, bad checksum */
+    place(11400UL, 0UB, 2UB, [17UB, 0UB],
+          good + hdf5_u32_le_bytes(lookup3_hashlittle(good, 0U) + 1U));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_chksum_no_raise", print_nonstrict(11400UL) == 1);
+    expect_fsm("nonstrict_bad_chksum_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_chksum_strict_map_rejects", rejected(11400UL) == 1);
+
+    /* (c) bad version, sealed */
+    var badver = good[0UL:4UL] + [1UB] + good[5UL:good'length];
+    place(11700UL, 0UB, 2UB, [17UB, 0UB], seal(badver));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_version_no_raise", print_nonstrict(11700UL) == 1);
+    expect_fsm("nonstrict_bad_version_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_version_strict_map_rejects", rejected(11700UL) == 1);
+}
+
+/* undersized used, and overflowing fspace_hdr_addr (8-byte offsets) */
+{
+    var tiny = ['F', 'S', 'S', 'E', 0UB, 1UB, 2UB, 3UB, 4UB] + byte[16]();
+    put(ios, 11000UL, tiny);
+    global_fshd_sect_size = 10UL;   /* < prefix_size + 4 */
+    var ok = 0;
+    var sz = 0UL#B;
+    try { var s = fs_sinfo @! (11000#B); s._print; sz = s'size; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_undersized_no_raise", ok == 1);
+    expect_fsm("nonstrict_undersized_chksum_not_mapped", sz == (5UL + 4UL)#B);
+
+    set_global_sizeof_offsets(8UB);
+    var ovf = ['F', 'S', 'S', 'E', 0UB] + byte[8]() + byte[8]();
+    var i = 5UL;
+    while (i < 13UL) { ovf[i] = 0xFFUB; i++; }
+    put(ios, 11100UL, ovf);
+    global_fshd_sect_size = 17UL;
+    global_fshd_serial_sect_count = 0UL;
+    global_fshd_sect_off_size = 8UL;
+    global_fshd_sect_len_size = 2UL;
+    global_fshd_sect_cnt_size = 1UL;
+    ok = 0;
+    try { var s = fs_sinfo @! (11100#B); s._print; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_addr_overflow_no_raise", ok == 1);
+
+    /* overflowing fspace_hdr_addr must not hide otherwise valid sections */
+    var ovf2 = ['F', 'S', 'S', 'E', 0UB] + [0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB]
+               + [1UB, 40UB, 0UB, 0x30UB, 0x40UB, 0x00UB, 0UB] + byte[4]();
+    put(ios, 11200UL, ovf2);
+    global_fshd_client_id = 0UB;
+    global_fshd_sect_size = ovf2'length;
+    global_fshd_serial_sect_count = 1UL;
+    global_fshd_sect_off_size = 3UL;
+    global_fshd_sect_len_size = 2UL;
+    global_fshd_sect_cnt_size = 1UL;
+    global_fsm_last_section_addr = 0UL;
+    ok = 0;
+    try { var s = fs_sinfo @! (11200#B); s._print; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_addr_overflow_prints_sections",
+               ok == 1 && global_fsm_last_section_addr == 0x4030UL);
+    set_global_sizeof_offsets(4UB);
+}
+
 close(ios);
 if (failures != 0) {
     printf("UNIT FSM: %i32d failure(s)\n", failures);

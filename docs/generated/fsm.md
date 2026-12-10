@@ -97,7 +97,7 @@ Rows containing variable-width fields are schematic. `O` is the size of offsets;
 
 Pickle type: `fs_sinfo`.
 
-Free-space Manager section-info block (signature 'FSSE'). Holds the serialized free sections grouped by size. The `records()` method walks these groups with the owning header's widths and returns decoded records.
+Free-space Manager section-info block (signature 'FSSE'). Holds the serialized free sections grouped by size. The `records()` method walks these groups with the owning header's widths and returns decoded records. Strict mapping verifies the FSHD and FSSE checksums. Non-strict (`@!`) mapping skips field constraints; `_print` then reports the actual signature, the computed checksum and any valid section prefix before the first defect, whereas `records()` always raises on malformed records.
 
 **Fields: Free-space Section List**
 
@@ -107,7 +107,7 @@ Free-space Manager section-info block (signature 'FSSE'). Holds the serialized f
 | Version | `version` | Section list version; must be zero. |
 | Fspace Header Address Raw | `fspace_hdr_addr_raw` | Base-relative file address of the owning free-space header. |
 | Data | `data` | Section groups and any zero-filled gap before the checksum. |
-| Chksum | `chksum` | Jenkins lookup3 checksum over the preceding section-list bytes. |
+| Chksum | `chksum` | Jenkins lookup3 checksum over the preceding section-list bytes. Present only when `sect_size` is at least the prefix size plus four bytes; `_print` reports it as unavailable otherwise. |
 
 
 ## Decoded Free-space Section

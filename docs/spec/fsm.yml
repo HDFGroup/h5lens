@@ -136,6 +136,10 @@ types:
       Free-space Manager section-info block (signature 'FSSE'). Holds the
       serialized free sections grouped by size. The `records()` method walks
       these groups with the owning header's widths and returns decoded records.
+      Strict mapping verifies the FSHD and FSSE checksums. Non-strict (`@!`)
+      mapping skips field constraints; `_print` then reports the actual
+      signature, the computed checksum and any valid section prefix before the
+      first defect, whereas `records()` always raises on malformed records.
     fields:
       signature:
         desc: "4-byte signature: 'F' 'S' 'S' 'E'."
@@ -146,7 +150,10 @@ types:
       data:
         desc: "Section groups and any zero-filled gap before the checksum."
       chksum:
-        desc: "Jenkins lookup3 checksum over the preceding section-list bytes."
+        desc: >-
+          Jenkins lookup3 checksum over the preceding section-list bytes.
+          Present only when `sect_size` is at least the prefix size plus four
+          bytes; `_print` reports it as unavailable otherwise.
 
   fs_section:
     title: Decoded Free-space Section

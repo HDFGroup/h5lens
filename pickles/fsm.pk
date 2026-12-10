@@ -295,73 +295,152 @@ type fs_sinfo = struct {
         : used >= prefix_size + 4UL && hdf5_bytes_fit_u64(fspace_hdr_addr_raw)
           && bytes_to_u64_le(fspace_hdr_addr_raw) <= 0xffffffffffffffffUL - base;
     byte[used >= prefix_size + 4UL ? used - prefix_size - 4UL : 0UL] data;
-    uint<32> chksum: lookup3_hashlittle(
-        byte[prefix_size + data'length] @ signature'ios : signature'offset, 0U) == chksum;
+    uint<32> chksum : lookup3_hashlittle(
+        byte[prefix_size + data'length] @ signature'ios : signature'offset, 0U) == chksum
+        if used >= prefix_size + 4UL;
 
-    method records = fs_section[]:
+    /* strict raises E_inval on the first defect; otherwise emit reports it. */
+    method _stop = (int strict, int emit, uint<64> at, string why) void:
+    {
+        if (strict) raise E_inval;
+        else if (emit) printf("  [stopped at +%u64d: %s]\n", at, why);
+    }
+
+    method show_section = (fs_section r) void:
+    {
+        global_fsm_last_section_addr = r.addr;
+        printf("  section at +%u64d: size=%u64d ", r.pos, r.sect_size);
+        if (client == 1UB)
+            printf("file_addr=%u64d (file/%s)", r.addr,
+                   r.sect_type == 0UB ? "simple" : r.sect_type == 1UB ? "small" : "large");
+        else if (r.sect_type == 0UB)
+            printf("heap_off=%u64d (fheap/single)", r.addr);
+        else
+            printf("heap_off=%u64d (fheap/first_row) iblock_off=%u64d start_row=%u16d start_col=%u16d num_entries=%u16d",
+                   r.addr, r.iblock_off, r.start_row, r.start_col, r.num_entries);
+        printf("\n");
+    }
+
+    method _decode = (int strict, int emit) fs_section[]:
     {
         var result = fs_section[]();
         var pos = 0UL;
         var end = data'length;
+        if (used < prefix_size + 4UL) {
+            _stop(strict, emit, 0UL, "undersized block");
+            return result;
+        }
         if (client > 1UB || off_size == 0UL || off_size > 8UL
-            || len_size == 0UL || cnt_size == 0UL) raise E_inval;
+            || len_size == 0UL || len_size > 8UL
+            || cnt_size == 0UL || cnt_size > 8UL) {
+            _stop(strict, emit, prefix_size, "bad client or field widths");
+            return result;
+        }
+        if (emit && nsects == 0UL)
+            printf("  [no serializable sections]\n");
         while (result'length < nsects) {
-            if (end - pos < cnt_size + len_size) raise E_inval;
+            if (end - pos < cnt_size + len_size) {
+                _stop(strict, emit, prefix_size + pos, "truncated group header");
+                return result;
+            }
             var count = bytes_to_u64_le_at(data, pos, cnt_size);
+            var gpos = prefix_size + pos;
             pos += cnt_size;
             var size = bytes_to_u64_le_at(data, pos, len_size);
             pos += len_size;
-            if (count == 0UL || count > nsects - result'length) raise E_inval;
+            if (count == 0UL || count > nsects - result'length) {
+                _stop(strict, emit, gpos, "zero or oversized group count");
+                return result;
+            }
             while (count > 0UL) {
-                if (end - pos < off_size + 1UL) raise E_inval;
+                if (end - pos < off_size + 1UL) {
+                    _stop(strict, emit, prefix_size + pos, "truncated record");
+                    return result;
+                }
                 var rec = fs_section {pos = prefix_size + pos, sect_size = size};
                 rec.addr = bytes_to_u64_le_at(data, pos, off_size);
                 pos += off_size;
                 rec.sect_type = data[pos++];
                 if (client == 1UB) {
-                    if (rec.sect_type > 2UB || rec.addr > 0xffffffffffffffffUL - base)
-                        raise E_inval;
+                    if (rec.sect_type > 2UB || rec.addr > 0xffffffffffffffffUL - base) {
+                        _stop(strict, emit, rec.pos, "unknown file section type or address overflow");
+                        return result;
+                    }
                     rec.addr += base;
                 } else if (rec.sect_type == 1UB) {
                     /* H5HF__space_start copies man_dtable.cparam.max_index into
                      * FSHD.max_sect_addr. Both offsets therefore use the owning
                      * heap's ceil(max_index/8), not the file's address width. */
-                    if (end - pos < off_size + 6UL) raise E_inval;
+                    if (end - pos < off_size + 6UL) {
+                        _stop(strict, emit, rec.pos, "truncated first_row payload");
+                        return result;
+                    }
                     rec.iblock_off = bytes_to_u64_le_at(data, pos, off_size);
                     pos += off_size;
                     rec.start_row = bytes_to_u64_le_at(data, pos, 2UL) as uint<16>;
                     rec.start_col = bytes_to_u64_le_at(data, pos + 2UL, 2UL) as uint<16>;
                     rec.num_entries = bytes_to_u64_le_at(data, pos + 4UL, 2UL) as uint<16>;
                     pos += 6UL;
-                } else if (rec.sect_type != 0UB) raise E_inval;
+                } else if (rec.sect_type != 0UB) {
+                    _stop(strict, emit, rec.pos, "unknown or ghost fheap section type");
+                    return result;
+                }
                 apush(result, rec);
+                if (emit) show_section(rec);
                 count--;
             }
         }
-        while (pos < end) if (data[pos++] != 0UB) raise E_inval;
+        while (pos < end) {
+            if (data[pos] != 0UB) {
+                _stop(strict, emit, prefix_size + pos, "nonzero trailing byte");
+                return result;
+            }
+            pos++;
+        }
         return result;
+    }
+
+    method records = fs_section[]:
+    {
+        return _decode(1, 0);
     }
 
     method _print = void:
     {
-        printf("fs_sinfo {\n  signature=FSSE\n  version=%u8d\n", version);
-        printf("  fspace_hdr_addr=%u64d\n", bytes_to_u64_le(fspace_hdr_addr_raw) + base);
-        var sections = records();
-        if (!sections'length) printf("  [no serializable sections]\n");
-        for (r in sections) {
-            global_fsm_last_section_addr = r.addr;
-            printf("  section at +%u64d: size=%u64d ", r.pos, r.sect_size);
-            if (client == 1UB)
-                printf("file_addr=%u64d (file/%s)", r.addr,
-                       r.sect_type == 0UB ? "simple" : r.sect_type == 1UB ? "small" : "large");
-            else if (r.sect_type == 0UB)
-                printf("heap_off=%u64d (fheap/single)", r.addr);
+        printf("fs_sinfo {\n");
+        printf("  signature=%v", signature);
+        if (signature != ['F', 'S', 'S', 'E']) printf(" (MISMATCH: expected FSSE)");
+        printf("\n  version=%u8d", version);
+        if (version != 0UB) printf(" (MISMATCH: expected 0)");
+        printf("\n");
+        if (hdf5_bytes_fit_u64(fspace_hdr_addr_raw)
+            && bytes_to_u64_le(fspace_hdr_addr_raw) <= 0xffffffffffffffffUL - base)
+            printf("  fspace_hdr_addr=%u64d\n", bytes_to_u64_le(fspace_hdr_addr_raw) + base);
+        else
+            printf("  fspace_hdr_addr=<invalid: raw=%v overflows uint64>\n", fspace_hdr_addr_raw);
+        var sections = _decode(0, 1);
+        if (used < prefix_size + 4UL)
+            printf("  chksum=<unavailable: sect_size too small>\n");
+        else {
+            var calc = 0U;
+            var have = 0;
+            try {
+                calc = lookup3_hashlittle(
+                    byte[prefix_size + data'length] @ signature'ios : signature'offset, 0U);
+                have = 1;
+            } catch {
+                have = 0;
+            }
+            printf("  chksum=%u32d", chksum);
+            if (!have)
+                printf(" (computed=unavailable)");
+            else if (calc != chksum)
+                printf(" (computed=%u32d, MISMATCH)", calc);
             else
-                printf("heap_off=%u64d (fheap/first_row) iblock_off=%u64d start_row=%u16d start_col=%u16d num_entries=%u16d",
-                       r.addr, r.iblock_off, r.start_row, r.start_col, r.num_entries);
+                printf(" (computed=%u32d)", calc);
             printf("\n");
         }
-        printf("  chksum=%u32d\n}\n", chksum);
+        printf("}\n");
     }
 };
 
