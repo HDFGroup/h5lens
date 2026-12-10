@@ -150,6 +150,7 @@ fun h5policy_analyze = (int ios, H5PolicyProfile profile) H5WalkContext:
     h5policy_heap_data_seg_size = 0UL;
     h5policy_eof = 0UL;
     h5policy_has_eof = 0;
+    h5policy_invalid_eof = 0;
     /* v2+ files inherit these defaults unless their superblock extension
        carries a B-tree K-values message.  Reset them per analysis so an
        in-process caller cannot leak overrides from a previously opened file. */
