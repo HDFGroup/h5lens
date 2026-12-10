@@ -102,6 +102,7 @@ routes:
     evidence: curated
     matches:
       - "end-of-file address is beyond the available file image"
+      - "invalid stored end-of-file extent"
       - "superblock extension address is outside the file"
       - "driver-info address is outside the file"
   - record: btree_heap_index
