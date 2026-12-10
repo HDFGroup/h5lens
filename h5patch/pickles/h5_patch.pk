@@ -264,7 +264,8 @@ fun h5patch_raw_addr_at = (int ios, offset<uint<64>,B> off,
    superblock body from bytes that merely happen to hold plausible version and
    width values.  Both come back in the stored, base-relative address space. */
 fun h5patch_super_base_and_root = (int ios, offset<uint<64>,B> off,
-                                   uint<8> version, uint<64> width) uint<64>[]:
+                                   uint<8> version, uint<64> o,
+                                   uint<64> l) uint<64>[]:
 {
     if (version < 2UB)
         {
@@ -273,14 +274,14 @@ fun h5patch_super_base_and_root = (int ios, offset<uint<64>,B> off,
                the embedded symbol-table entry, past the four file addresses,
                after the entry's own link-name offset. */
             var prefix = (version == 1UB) ? 28UL : 24UL;
-            return [h5patch_raw_addr_at(ios, off + prefix#B, width),
+            return [h5patch_raw_addr_at(ios, off + prefix#B, o),
                     h5patch_raw_addr_at(ios,
-                                        off + (prefix + (5UL * width))#B,
-                                        width)];
+                                        off + (prefix + (4UL * o) + l)#B,
+                                        o)];
         }
 
-    return [h5patch_raw_addr_at(ios, off + 12#B, width),
-            h5patch_raw_addr_at(ios, off + (12UL + (3UL * width))#B, width)];
+    return [h5patch_raw_addr_at(ios, off + 12#B, o),
+            h5patch_raw_addr_at(ios, off + (12UL + (3UL * o))#B, o)];
 }
 
 /* A missing signature at byte 0 can still leave enough superblock body fields
@@ -336,7 +337,8 @@ fun h5patch_plausible_superblock_at = (int ios, offset<uint<64>,B> off) int:
         return 0;
 
     var addrs = h5patch_super_base_and_root(ios, off, version,
-                                            off_size as uint<64>);
+                                            off_size as uint<64>,
+                                            len_size as uint<64>);
     var base = addrs[0];
     var root = addrs[1];
     var candidate = (off/#B) as uint<64>;
@@ -1282,7 +1284,8 @@ fun h5patch_plan_v1_object_header_message_counts = (int ios, int apply) void:
    version byte.  Deeper validation is left to h5policy.  */
 fun h5patch_object_header_signature_at = (int ios, uint<64> addr) int:
 {
-    if (addr + 4UL > iosize(ios)/#B)
+    var file_size = iosize(ios)/#B;
+    if (addr > file_size || 4UL > file_size - addr)
         return 0;
     if ((byte[4] @ ios : addr#B) == H5_FORMAT_OHDR_SIGNATURE)
         return 1;
@@ -1298,13 +1301,20 @@ fun h5patch_object_header_signature_at = (int ios, uint<64> addr) int:
 fun h5patch_snod_entry_plausible = (int ios, uint<64> eoff) int:
 {
     var o = global_sizeof_offsets as uint<64>;
+    var l = global_sizeof_lengths as uint<64>;
     var file_size = iosize(ios)/#B;
+    var ent_size = l + o + 24UL;
 
-    if (eoff + (2UL * o) + 24UL > file_size)
+    if (eoff > file_size || ent_size > file_size - eoff)
         return 0;
 
-    var cache_type = bytes_to_u64_le(byte[4] @ ios : (eoff + (2UL * o))#B);
+    var cache_type = bytes_to_u64_le(byte[4] @ ios : (eoff + l + o)#B);
     if (cache_type > 2UL)
+        return 0;
+
+    /* Cached group entries keep two O-byte addresses in the 16-byte scratch
+       pad, so a wider offset cannot be a valid cache type 1.  */
+    if (cache_type == 1UL && o > 8UL)
         return 0;
 
     /* Hard links and cached group entries carry an object-header address; use
@@ -1313,7 +1323,7 @@ fun h5patch_snod_entry_plausible = (int ios, uint<64> eoff) int:
     if (cache_type == 2UL)
         return 0;
 
-    var ohdr_raw = byte[o] @ ios : (eoff + o)#B;
+    var ohdr_raw = byte[o] @ ios : (eoff + l)#B;
     if (h5policy_msg_addr_is_undef(ohdr_raw))
         return 0;
 
@@ -1328,7 +1338,8 @@ fun h5patch_count_contiguous_snod_entries = (int ios, uint<64> snod_addr,
                                              uint<64> capacity) uint<64>:
 {
     var o = global_sizeof_offsets as uint<64>;
-    var ent_size = (2UL * o) + 24UL;
+    var l = global_sizeof_lengths as uint<64>;
+    var ent_size = l + o + 24UL;
     var count = 0UL;
 
     while (count < capacity)
@@ -1349,12 +1360,17 @@ fun h5patch_count_contiguous_snod_entries = (int ios, uint<64> snod_addr,
 fun h5patch_plan_one_snod_count = (int ios, uint<64> snod_addr, int apply) void:
 {
     var o = global_sizeof_offsets as uint<64>;
+    var l = global_sizeof_lengths as uint<64>;
     var file_size = iosize(ios)/#B;
     var capacity = 2UL * h5policy_super_stab_leaf_k;
-    var ent_size = (2UL * o) + 24UL;
-    var total = 8UL + (capacity * ent_size);
+    var ent_size = l + o + 24UL;
 
-    if (capacity == 0UL || snod_addr + total > file_size)
+    /* leaf_k is a 16-bit field, so capacity * ent_size cannot wrap 64 bits;
+       the address sum is still compared by subtraction.  */
+    if (capacity == 0UL || snod_addr > file_size)
+        return;
+    var total = 8UL + (capacity * ent_size);
+    if (total > file_size - snod_addr)
         return;
     if ((byte[4] @ ios : snod_addr#B) != H5_FORMAT_SNOD_SIGNATURE)
         return;
@@ -1367,7 +1383,19 @@ fun h5patch_plan_one_snod_count = (int ios, uint<64> snod_addr, int apply) void:
     var declared = bytes_to_u64_le(declared_bytes);
     var actual = h5patch_count_contiguous_snod_entries(ios, snod_addr, capacity);
 
-    if (actual > 0UL && actual <= capacity && actual != declared)
+    /* The plausibility test refuses soft links on purpose, so a valid
+       declared soft link ends the contiguous prefix.  In an intact node that
+       is not damage; shrinking the count would hide a live link.  */
+    if (declared <= capacity && actual < declared)
+        {
+            var stop_off = snod_addr + 8UL + (actual * ent_size);
+            if (stop_off <= file_size && ent_size <= file_size - stop_off
+                && bytes_to_u64_le(byte[4] @ ios : (stop_off + l + o)#B) == 2UL)
+                return;
+        }
+
+    if (actual > 0UL && actual <= capacity && actual <= 65535UL
+        && actual != declared)
         {
             var new_bytes = h5patch_u16_le_bytes(actual);
             h5patch_add_action("set_uint_le", "symbol_table_node",
@@ -1380,13 +1408,49 @@ fun h5patch_plan_one_snod_count = (int ios, uint<64> snod_addr, int apply) void:
         }
 }
 
+/* The width globals are only meaningful for this file when they agree with
+   the widths stored in the located superblock.  A failed or skipped superblock
+   map leaves them zero or stale from an earlier file.  */
+fun h5patch_snod_geometry_matches_super = (int ios) int:
+{
+    var base = h5patch_super_off;
+    if ((base/#B + 16UL) > iosize(ios)/#B)
+        return 0;
+    var version = byte @ ios : base + 8#B;
+    var off_size = 0UB;
+    var len_size = 0UB;
+    if (version < 2UB)
+        {
+            off_size = byte @ ios : base + 13#B;
+            len_size = byte @ ios : base + 14#B;
+        }
+    else if (version < 4UB)
+        {
+            off_size = byte @ ios : base + 9#B;
+            len_size = byte @ ios : base + 10#B;
+        }
+    else
+        return 0;
+    if (!h5policy_width_supported(off_size)
+        || !h5policy_width_supported(len_size))
+        return 0;
+    return global_sizeof_offsets == off_size
+           && global_sizeof_lengths == len_size;
+}
+
 /* SNODs are small and have a distinctive signature, so the current catalog
    scans the whole file for them.  Each candidate is still validated by
    h5patch_plan_one_snod_count before an action is emitted.  */
 fun h5patch_plan_snod_counts = (int ios, int apply) void:
 {
+    if (!h5patch_super_found || !h5policy_super_found
+        || h5policy_super_off != h5patch_super_off
+        || !h5policy_signature_at(ios, h5patch_super_off)
+        || !h5patch_snod_geometry_matches_super(ios))
+        return;
+
     var file_size = iosize(ios)/#B;
-    var pos = 0UL;
+    var pos = (h5patch_super_off/#B) as uint<64>;
 
     while (pos + 8UL <= file_size)
         {
