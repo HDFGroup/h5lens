@@ -51,6 +51,18 @@ intro: |
   block pages appended immediately after the data block prefix in the
   file.  All pages within one data block hold the same number of elements.
 
+  **Sparse arrays:** each secondary block carries one page-initialisation
+  bitmask of `ndblks × ⌈npages / 8⌉` bytes.  It is one dense bit string:
+  page *p* of data block *k* is bit *k* × npages + *p*, and the bits of
+  adjacent data blocks share bytes when npages is below 8.  Bits are most
+  significant bit first within each byte: bit 0 is `0x80` of byte 0.  A clear bit means the page was never
+  written and is not chunk records.  Every page slot is still allocated, so
+  page *p* lies at (end of data block prefix) + *p* × (page size) whether or
+  not earlier pages are initialised.  `print_ea` prints only initialised
+  pages and reports the rest as skipped.  Data blocks reached directly from
+  the index block have no bitmask, so all their pages are printed.  An
+  undefined index block address prints as an empty array.
+
   **Client IDs:**
 
   | ID | Name                   | Element layout                                         |
@@ -253,7 +265,9 @@ types:
           Page-initialisation bitmask for the data blocks managed by
           this secondary block (`global_ea_sblk_total_page_init_size`
           bytes = `ndblks × ⌈dblk_npages / 8⌉`). Zero-length when the
-          data blocks in this group are not paged.
+          data blocks in this group are not paged. Dense bit string:
+          page p of data block k is bit k × npages + p, most significant
+          bit first within each byte.
       dblk_addrs:
         desc: >-
           `global_ea_sblk_ndblks × sizeof_offsets` byte array of data
