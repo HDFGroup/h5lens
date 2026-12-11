@@ -488,6 +488,20 @@ if(POKE_EXECUTABLE)
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
+    # unit_datatype.pk is synthetic and in-memory: it needs only poke, not h5py
+    # or the generated corpus.  Registering it on its own (rather than only via
+    # h5policy/tests/run.sh) lets CI's `checks` suite, which excludes
+    # ^h5policy_regression$, still exercise it.
+    add_test(
+        NAME h5policy_datatype_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/unit_datatype.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_datatype_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
     message(STATUS "shared pickle regression tests enabled (poke: ${POKE_EXECUTABLE})")
 else()
     message(STATUS "shared pickle regression tests skipped (needs poke)")
