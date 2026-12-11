@@ -17,7 +17,9 @@ needs; mapping `fs_hdr` sets those as globals so a subsequent `fs_sinfo`
 mapping is decoded correctly. Each free section carries a client-specific
 type: for the fractal-heap client (client 0) the section types are
 single / first-row / normal-row / indirect; for the file client
-(client 1) they are simple / small / large.
+(client 1) the format specification lists only type 0 and reserves 1 and
+above. The native file client uses simple (0), small (1), and large (2);
+none of these has an additional payload.
 
 Only a subset of a client's registered types is ever SERIALIZED, and the
 distinction matters: the fractal-heap client writes only single (0) and
@@ -27,12 +29,17 @@ against the header's class COUNT, which admits 2 and 3, and guards the
 callback itself with an assert that release builds remove. A type byte above
 first-row is therefore a corrupt record even though it is in range.
 
-Because the section-info block packs variable-width records, `fs_sinfo`
-is mapped as one raw byte array whose `_print` method walks the section
-groups; only the fixed header exposes typed fields.
+A first-row payload contains an indirect-block offset, starting row,
+starting column and block count. Both the section and indirect-block offsets
+are relative to the heap, not the file. The native heap copies its maximum
+heap size in bits into `fs_hdr.max_sect_addr`, so the payload offset occupies
+`(max_sect_addr + 7) / 8` bytes. Only file-client section addresses are
+translated using the file base.
 
-The decoder verifies the lookup3 checksum on the fixed `FSHD` header.
-The raw `FSSE` section-info block is not yet checksum-validated.
+After mapping the header and list, iterate `list.records()` to inspect the
+decoded sections. Mapping verifies both `FSHD` and `FSSE` checksums. The
+latter covers any zero-filled gap after the records but excludes allocation
+slack beyond `sect_size`.
 
 All fields are stored in little-endian byte order.
 
@@ -90,10 +97,34 @@ Rows containing variable-width fields are schematic. `O` is the size of offsets;
 
 Pickle type: `fs_sinfo`.
 
-Free-space Manager section-info block (signature 'FSSE'). Holds the serialized free sections grouped by size. Mapped as a raw `sect_size`-byte array; the `_print` method verifies the signature, reads the owning header address, then walks each section group and its per-section address and type using the widths derived from `fs_hdr`. A Jenkins lookup3 checksum occupies the last 4 bytes.
+Free-space Manager section-info block (signature 'FSSE'). Holds the serialized free sections grouped by size. The `records()` method walks these groups with the owning header's widths and returns decoded records. Strict mapping verifies the FSHD and FSSE checksums. Non-strict (`@!`) mapping skips field constraints; `_print` then reports the actual signature, the computed checksum and any valid section prefix before the first defect, whereas `records()` always raises on malformed records.
 
 **Fields: Free-space Section List**
 
 | Field | Pickle identifier | Description |
 |-------|-------------------|-------------|
-| Data | `data` | The entire section-info allocation, `sect_size` bytes long. It begins with a 'FSSE' signature, a version byte, and the owning header's file address, followed by variable-width section-group records and a trailing checksum. |
+| Signature | `signature` | 4-byte signature: 'F' 'S' 'S' 'E'. |
+| Version | `version` | Section list version; must be zero. |
+| Fspace Header Address Raw | `fspace_hdr_addr_raw` | Base-relative file address of the owning free-space header. |
+| Data | `data` | Section groups and any zero-filled gap before the checksum. |
+| Chksum | `chksum` | Jenkins lookup3 checksum over the preceding section-list bytes. Present only when `sect_size` is at least the prefix size plus four bytes; `_print` reports it as unavailable otherwise. |
+
+
+## Decoded Free-space Section
+
+Pickle type: `fs_section`.
+
+In-memory view, not a fixed-width on-disk record. The indirect-block offset, starting row, starting column and block count apply only to first-row sections.
+
+**Fields: Decoded Free-space Section**
+
+| Field | Pickle identifier | Description |
+|-------|-------------------|-------------|
+| Pos | `pos` | Byte position of the record relative to the FSSE signature. |
+| Address | `addr` | Heap-local offset or translated file address, according to the client. |
+| Sect Type | `sect_type` | Client-specific section type. |
+| Sect Size | `sect_size` | Size shared by the records in this section group. |
+| Iblock Off | `iblock_off` | Heap-local offset of the indirect block. |
+| Start Row | `start_row` | Starting row in the indirect block. |
+| Start Col | `start_col` | Starting column in the indirect block. |
+| Num Entries | `num_entries` | Number of blocks covered. |

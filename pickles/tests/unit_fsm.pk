@@ -1,7 +1,11 @@
-/* Regression coverage for free-space section address translation: client 0
- * (Fractal Heap) section addresses are heap-local offsets and must not be
- * rebased by the superblock's base_addr, while client 1 (File) section
- * addresses are real file addresses and must be. */
+/* Regression coverage for free-space section lists (FSSE):
+ *  - client 0 (Fractal Heap) section addresses are heap-local offsets and must
+ *    not be rebased by the superblock's base_addr; client 1 (File) ones must;
+ *  - the FSSE checksum is verified at the end of the used list (not at a
+ *    fixed allocation offset) and a bad checksum rejects the mapping;
+ *  - the per-section client payload of FIRST_ROW sections is consumed so the
+ *    cursor reaches the next section.
+ * Every FSSE here is a synthetic in-memory buffer; no real heap is loaded. */
 load "common.pk";
 load "fsm.pk";
 
@@ -21,18 +25,55 @@ fun seal = (byte[] prefix) byte[]:
     return prefix + hdf5_u32_le_bytes(lookup3_hashlittle(prefix, 0U));
 }
 
-/* Builds an FSHD header (50 bytes with O=L=4) whose sect_addr_raw points at
- * an FSSE block holding exactly one client-typed section with raw address 4,
- * and returns the byte-relative FSSE bytes to write alongside it. */
-fun fsse_bytes = byte[]:
+fun put = (int<32> ios, uint<64> at, byte[] b) void:
 {
-    return ['F', 'S', 'S', 'E', 0UB,       /* signature, version */
-            0UB, 0UB, 0UB, 0UB,            /* fspace_hdr_addr (O=4) */
-            1UB,                           /* node_count (cnt_size=1) */
-            50UB, 0UB,                     /* sect_size_val (len_size=2) */
-            4UB, 0UB, 0UB, 0UB,            /* sect_addr (off_size=4) == 4 */
-            0UB,                           /* sect_type */
-            0UB, 0UB, 0UB, 0UB];           /* chksum (unvalidated) */
+    byte[b'length] @ ios : at#B = b;
+}
+
+/* FSHD with O=L=4.  max_addr_raw is the 2-byte max_sect_addr; sect_addr_raw
+ * is the base-relative FSSE address; sect_size/alloc are the FSSE sizes. */
+fun mk_fshd = (byte client, byte nsect, byte[] max_addr_raw,
+               uint<64> fsse_file_addr, uint<32> sect_size,
+               uint<32> alloc) byte[]:
+{
+    var rel = (fsse_file_addr - 512UL) as uint<32>;
+    return seal(['F', 'S', 'H', 'D', 0UB, client]
+                + byte[8]()                                /* tot_space, tot_sect_count */
+                + [nsect, 0UB, 0UB, 0UB]                   /* serial_sect_count */
+                + byte[4]()                                /* ghost_sect_count */
+                + byte[6]()                                /* nclasses/shrink/expand */
+                + max_addr_raw
+                + [255UB, 255UB, 0UB, 0UB]                 /* max_sect_size = 65535 -> len_size 2 */
+                + hdf5_u32_le_bytes(rel)
+                + hdf5_u32_le_bytes(sect_size)
+                + hdf5_u32_le_bytes(alloc));
+}
+
+/* Used FSSE list (no checksum) for a Fractal Heap with 3-byte heap offsets
+ * (max_sect_addr 17 or 24 -> (bits+7)/8 = 3, unlike O=4).  Layout, with
+ * offsets from the start of FSSE:
+ *    0  sig(4) ver(1) fspace_hdr_addr(4)                   -> 9
+ *    9  group: count(1)=1 size(2)=1000                     -> 12
+ *   12  FIRST_ROW: addr(3) type(1)=1 iblock_off(3)
+ *       start_row(2)=3 start_col(2)=4 num_entries(2)=258   -> 25
+ *   25  group: count(1)=1 size(2)=40                       -> 28
+ *   28  SINGLE: addr(3) type(1)=second_type                -> 32 (used end) */
+fun fheap_list = (byte[] iblock_off3, byte second_type) byte[]:
+{
+    return ['F', 'S', 'S', 'E', 0UB, 0xD0UB, 0x05UB, 0UB, 0UB]
+           + [1UB, 0xE8UB, 0x03UB]
+           + [0x10UB, 0x20UB, 0x00UB, 1UB] + iblock_off3
+           + [3UB, 0UB, 4UB, 0UB, 0x02UB, 0x01UB]
+           + [1UB, 40UB, 0UB]
+           + [0x30UB, 0x40UB, 0x00UB, second_type];
+}
+
+/* Simple file-client list: one SMALL section, addr 4 (O=4, 2-byte sizes). */
+fun file_list = byte[]:
+{
+    return ['F', 'S', 'S', 'E', 0UB, 0xD0UB, 0x05UB, 0UB, 0UB]
+           + [1UB, 50UB, 0UB]
+           + [4UB, 0UB, 0UB, 0UB, 1UB];
 }
 
 set_global_sizeof_offsets(4UB);
@@ -42,42 +83,255 @@ set_global_hdf5_declared_eof([0UB, 0UB, 1UB, 0UB]);       /* 65536 */
 
 var ios = open("*unit-fsm*");
 
-/* Test A: client 0 (Fractal Heap) -- FSHD at 2000, FSSE at 2100.
- * sect_addr_raw (base-relative) = 2100 - 512 = 1588. */
-var fshd_a = seal(['F', 'S', 'H', 'D', 0UB, 0UB]           /* sig, version, client_id=0 */
-                  + byte[8]()                               /* tot_space + tot_sect_count = 0 */
-                  + [1UB, 0UB, 0UB, 0UB]                    /* serial_sect_count = 1 */
-                  + byte[4]()                                /* ghost_sect_count = 0 */
-                  + byte[6]()                                /* nclasses/shrink/expand = 0 */
-                  + [32UB, 0UB]                              /* max_sect_addr = 32 */
-                  + [255UB, 255UB, 0UB, 0UB]                /* max_sect_size = 65535 */
-                  + [52UB, 6UB, 0UB, 0UB]                    /* sect_addr_raw = 1588 */
-                  + [21UB, 0UB, 0UB, 0UB]                    /* sect_size = 21 */
-                  + [21UB, 0UB, 0UB, 0UB]);                  /* alloc_sect_size = 21 */
-byte[fshd_a'length] @ ios : 2000#B = fshd_a;
-byte[21] @ ios : 2100#B = fsse_bytes;
-print_fsm(2000#B);
+/* Store the used list followed by nonzero allocation slack, which is not
+ * part of the checksum or of the mapped FSSE. */
+fun place = (uint<64> base, byte client, byte nsect, byte[] max_addr_raw,
+             byte[] fsse) void:
+{
+    var fshd = mk_fshd(client, nsect, max_addr_raw, base + 100UL,
+                       fsse'length as uint<32>,
+                       (fsse'length + 23UL) as uint<32>);
+    put(ios, base, fshd);
+    put(ios, base + 100UL, fsse + [0xa5UB] + byte[22]());
+}
 
+/* Maps FSHD then FSSE at base; returns 1 when mapping or records() rejects. */
+fun rejected = (uint<64> base) int:
+{
+    try {
+        var h = fs_hdr @ (base#B);
+        var s = fs_sinfo @ ((base + 100UL)#B);
+        var r = s.records();
+        return 0;
+    } catch {
+        return 1;
+    }
+}
+
+/* Test 1/2: FIRST_ROW (multi-byte payload) then SINGLE, max_sect_addr 17 and
+ * 24 bits; the single is only reachable if the payload was consumed. */
+fun check_fheap = (string tag, uint<64> base, byte[] max_addr_raw,
+                   byte[] iblock3, uint<64> iblock_val) void:
+{
+    place(base, 0UB, 2UB, max_addr_raw,
+          seal(fheap_list(iblock3, 0UB)));
+    var h = fs_hdr @ (base#B);
+    expect_fsm(tag + "_sect_off_size_is_3", global_fshd_sect_off_size == 3UL);
+    var s = fs_sinfo @ ((base + 100UL)#B);
+    var r = s.records();
+    expect_fsm(tag + "_two_records", r'length == 2UL);
+    expect_fsm(tag + "_first_row_fields",
+               (r[0].pos as uint<64>) == 12UL
+               && (r[0].addr as uint<64>) == 0x2010UL
+               && (r[0].sect_type as uint<64>) == 1UL
+               && (r[0].sect_size as uint<64>) == 1000UL
+               && (r[0].iblock_off as uint<64>) == iblock_val
+               && (r[0].start_row as uint<64>) == 3UL
+               && (r[0].start_col as uint<64>) == 4UL
+               && (r[0].num_entries as uint<64>) == 258UL);
+    expect_fsm(tag + "_single_after_payload",
+               (r[1].pos as uint<64>) == 28UL
+               && (r[1].addr as uint<64>) == 0x4030UL
+               && (r[1].sect_type as uint<64>) == 0UL
+               && (r[1].sect_size as uint<64>) == 40UL);
+}
+
+check_fheap("fheap17", 1000UL, [17UB, 0UB], [0x45UB, 0x23UB, 0x01UB], 0x12345UL);
+check_fheap("fheap24", 2000UL, [24UB, 0UB], [0xEFUB, 0xCDUB, 0xABUB], 0xABCDEFUL);
+
+/* Test 3: checksum sits right after the used list (sect_size = 36, header
+ * alloc_sect_size = 59: slack lives in the allocation, not in the FSSE). */
+place(3000UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB)));
+{
+    var h = fs_hdr @ (3000#B);
+    expect_fsm("slack_sect_size_is_used_plus_checksum", global_fshd_sect_size == 36UL);
+    expect_fsm("slack_accepted", rejected(3000UL) == 0);
+}
+
+/* Test 4: zero gap between the used list and the checksum. */
+place(4000UL, 0UB, 2UB, [17UB, 0UB],
+      seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB) + byte[5]()));
+{
+    var h = fs_hdr @ (4000#B);
+    var s = fs_sinfo @ (4100#B);
+    var r = s.records();
+    expect_fsm("zero_gap_accepted", rejected(4000UL) == 0 && r'length == 2UL);
+    expect_fsm("zero_gap_keeps_offsets", (r[1].pos as uint<64>) == 28UL);
+}
+
+/* Test 5: regression -- modified checksum is rejected. */
+{
+    var body = fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB);
+    place(5000UL, 0UB, 2UB, [17UB, 0UB],
+          body + hdf5_u32_le_bytes(lookup3_hashlittle(body, 0U) + 1U));
+    expect_fsm("bad_checksum_rejected", rejected(5000UL) == 1);
+    /* checksum that covers the list plus a gap, but stored after the gap
+     * with the gap altered, must also fail */
+    var gapped = body + byte[5]();
+    place(5100UL, 0UB, 2UB, [17UB, 0UB],
+          gapped + hdf5_u32_le_bytes(lookup3_hashlittle(body, 0U)));
+    expect_fsm("checksum_over_used_list_only_rejected", rejected(5100UL) == 1);
+}
+
+/* Test 6: unknown and ghost types, and a malformed count, are rejected by
+ * records() even with a valid checksum. */
+place(6000UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 9UB)));
+expect_fsm("unknown_type_rejected", rejected(6000UL) == 1);
+place(6200UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 2UB)));
+expect_fsm("ghost_normal_row_rejected", rejected(6200UL) == 1);
+place(6400UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 3UB)));
+expect_fsm("ghost_indirect_rejected", rejected(6400UL) == 1);
+place(6600UL, 0UB, 3UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB)));
+expect_fsm("count_exceeds_payload_rejected", rejected(6600UL) == 1);
+{
+    var cut = fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB);
+    place(6800UL, 0UB, 2UB, [17UB, 0UB], seal(cut[0UL:30UL]));  /* truncated SINGLE */
+    expect_fsm("truncated_single_rejected", rejected(6800UL) == 1);
+    place(6950UL, 0UB, 1UB, [17UB, 0UB], seal(cut[0UL:23UL]));
+    expect_fsm("truncated_first_row_rejected", rejected(6950UL) == 1);
+}
+
+/* Test 7: file-client control, SMALL (type 1) has no payload and its address
+ * is rebased by base_addr.  FSHD at 7000, FSSE at 7100. */
+place(7000UL, 1UB, 1UB, [32UB, 0UB], seal(file_list()));
+{
+    var h = fs_hdr @ (7000#B);
+    var s = fs_sinfo @ (7100#B);
+    var r = s.records();
+    expect_fsm("file_small_one_record", r'length == 1UL);
+    expect_fsm("file_small_fields",
+               (r[0].sect_type as uint<64>) == 1UL
+               && (r[0].sect_size as uint<64>) == 50UL
+               && (r[0].addr as uint<64>) == 512UL + 4UL);
+}
+
+/* Test 8: printed path keeps the client-dependent translation. */
+var single = file_list();
+single[single'length - 1UL] = 0UB;
+place(8000UL, 0UB, 1UB, [32UB, 0UB], seal(single));
+print_fsm(8000#B);
 expect_fsm("fheap_client_section_addr_is_not_rebased",
            global_fsm_last_section_addr == 4UL);
-
-/* Test B: client 1 (File) -- FSHD at 3000, FSSE at 3100.
- * sect_addr_raw (base-relative) = 3100 - 512 = 2588. */
-var fshd_b = seal(['F', 'S', 'H', 'D', 0UB, 1UB]           /* sig, version, client_id=1 */
-                  + byte[8]()
-                  + [1UB, 0UB, 0UB, 0UB]
-                  + byte[4]()
-                  + byte[6]()
-                  + [32UB, 0UB]
-                  + [255UB, 255UB, 0UB, 0UB]
-                  + [28UB, 10UB, 0UB, 0UB]                  /* sect_addr_raw = 2588 */
-                  + [21UB, 0UB, 0UB, 0UB]
-                  + [21UB, 0UB, 0UB, 0UB]);
-byte[fshd_b'length] @ ios : 3000#B = fshd_b;
-byte[21] @ ios : 3100#B = fsse_bytes;
-print_fsm(3000#B);
+place(9000UL, 1UB, 1UB, [32UB, 0UB], seal(file_list()));
+print_fsm(9000#B);
 expect_fsm("file_client_section_addr_is_rebased",
            global_fsm_last_section_addr == 512UL + 4UL);
+
+/* Test 9: non-strict (@!) _print never raises on a damaged list; records()
+ * on the same mapping stays strict. */
+fun print_nonstrict = (uint<64> base) int:
+{
+    try {
+        var h = fs_hdr @ (base#B);
+        var s = fs_sinfo @! ((base + 100UL)#B);
+        s._print;
+        return 1;
+    } catch {
+        return 0;
+    }
+}
+
+fun strict_rejects = (uint<64> base) int:
+{
+    try {
+        var h = fs_hdr @ (base#B);
+        var s = fs_sinfo @! ((base + 100UL)#B);
+        var r = s.records();
+        return 0;
+    } catch {
+        return 1;
+    }
+}
+
+{
+    var good = fheap_list([0x45UB, 0x23UB, 0x01UB], 0UB);
+    var dirty = good + [0x77UB];
+
+    place(10000UL, 0UB, 2UB, [17UB, 0UB], seal(fheap_list([0x45UB, 0x23UB, 0x01UB], 9UB)));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_unknown_type_no_raise", print_nonstrict(10000UL) == 1);
+    expect_fsm("nonstrict_unknown_type_prints_first", global_fsm_last_section_addr == 0x2010UL);
+    expect_fsm("nonstrict_unknown_type_records_raise", strict_rejects(10000UL) == 1);
+
+    place(10300UL, 0UB, 2UB, [17UB, 0UB], seal(good[0UL:30UL]));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_truncated_no_raise", print_nonstrict(10300UL) == 1);
+    expect_fsm("nonstrict_truncated_prints_first", global_fsm_last_section_addr == 0x2010UL);
+    expect_fsm("nonstrict_truncated_records_raise", strict_rejects(10300UL) == 1);
+
+    place(10600UL, 0UB, 2UB, [17UB, 0UB], seal(dirty));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_trailing_no_raise", print_nonstrict(10600UL) == 1);
+    expect_fsm("nonstrict_trailing_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_trailing_records_raise", strict_rejects(10600UL) == 1);
+
+    /* (a) sealed bad signature: checksum is valid over the bad bytes */
+    var bad = ['B', 'A', 'D', '!'] + good[4UL:good'length];
+    place(10900UL, 0UB, 2UB, [17UB, 0UB], seal(bad));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_sig_no_raise", print_nonstrict(10900UL) == 1);
+    expect_fsm("nonstrict_bad_sig_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_sig_strict_map_rejects", rejected(10900UL) == 1);
+
+    /* (b) good signature, bad checksum */
+    place(11400UL, 0UB, 2UB, [17UB, 0UB],
+          good + hdf5_u32_le_bytes(lookup3_hashlittle(good, 0U) + 1U));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_chksum_no_raise", print_nonstrict(11400UL) == 1);
+    expect_fsm("nonstrict_bad_chksum_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_chksum_strict_map_rejects", rejected(11400UL) == 1);
+
+    /* (c) bad version, sealed */
+    var badver = good[0UL:4UL] + [1UB] + good[5UL:good'length];
+    place(11700UL, 0UB, 2UB, [17UB, 0UB], seal(badver));
+    global_fsm_last_section_addr = 0UL;
+    expect_fsm("nonstrict_bad_version_no_raise", print_nonstrict(11700UL) == 1);
+    expect_fsm("nonstrict_bad_version_prints_sections", global_fsm_last_section_addr == 0x4030UL);
+    expect_fsm("nonstrict_bad_version_strict_map_rejects", rejected(11700UL) == 1);
+}
+
+/* undersized used, and overflowing fspace_hdr_addr (8-byte offsets) */
+{
+    var tiny = ['F', 'S', 'S', 'E', 0UB, 1UB, 2UB, 3UB, 4UB] + byte[16]();
+    put(ios, 11000UL, tiny);
+    global_fshd_sect_size = 10UL;   /* < prefix_size + 4 */
+    var ok = 0;
+    var sz = 0UL#B;
+    try { var s = fs_sinfo @! (11000#B); s._print; sz = s'size; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_undersized_no_raise", ok == 1);
+    expect_fsm("nonstrict_undersized_chksum_not_mapped", sz == (5UL + 4UL)#B);
+
+    set_global_sizeof_offsets(8UB);
+    var ovf = ['F', 'S', 'S', 'E', 0UB] + byte[8]() + byte[8]();
+    var i = 5UL;
+    while (i < 13UL) { ovf[i] = 0xFFUB; i++; }
+    put(ios, 11100UL, ovf);
+    global_fshd_sect_size = 17UL;
+    global_fshd_serial_sect_count = 0UL;
+    global_fshd_sect_off_size = 8UL;
+    global_fshd_sect_len_size = 2UL;
+    global_fshd_sect_cnt_size = 1UL;
+    ok = 0;
+    try { var s = fs_sinfo @! (11100#B); s._print; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_addr_overflow_no_raise", ok == 1);
+
+    /* overflowing fspace_hdr_addr must not hide otherwise valid sections */
+    var ovf2 = ['F', 'S', 'S', 'E', 0UB] + [0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB]
+               + [1UB, 40UB, 0UB, 0x30UB, 0x40UB, 0x00UB, 0UB] + byte[4]();
+    put(ios, 11200UL, ovf2);
+    global_fshd_client_id = 0UB;
+    global_fshd_sect_size = ovf2'length;
+    global_fshd_serial_sect_count = 1UL;
+    global_fshd_sect_off_size = 3UL;
+    global_fshd_sect_len_size = 2UL;
+    global_fshd_sect_cnt_size = 1UL;
+    global_fsm_last_section_addr = 0UL;
+    ok = 0;
+    try { var s = fs_sinfo @! (11200#B); s._print; ok = 1; } catch { ok = 0; }
+    expect_fsm("nonstrict_addr_overflow_prints_sections",
+               ok == 1 && global_fsm_last_section_addr == 0x4030UL);
+    set_global_sizeof_offsets(4UB);
+}
 
 close(ios);
 if (failures != 0) {
