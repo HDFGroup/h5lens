@@ -30,16 +30,6 @@ fun h5policy_round_up_8 = (uint<64> n) uint<64>:
     return n + (8UL - r);
 }
 
-/* Width of the "byte offset of member" field in a version-3 compound, keyed
-   to the compound's own element size (mirrors the on-disk encoding).  */
-fun h5policy_v3_memb_off_size = (uint<64> elm_size) uint<64>:
-{
-    if (elm_size < 256UL) return 1UL;
-    if (elm_size < 65536UL) return 2UL;
-    if (elm_size < 4294967296UL) return 4UL;
-    return 8UL;
-}
-
 /* NUL-terminated name length, but never scanning past the datatype blob.
    Returns max if no terminator is found in the window (the caller then fails
    the room check rather than reading unbounded attacker-controlled bytes).  */
@@ -151,7 +141,7 @@ fun h5policy_dtype_preflight_linear_depth = (int ios,
                               ? h5policy_round_up_8(nlen + 1UL)
                               : (nlen + 1UL);
                     var off_w = version >= 3UL
-                                ? h5policy_v3_memb_off_size(elm_size)
+                                ? get_v3_cmpd_memb_off_size(elm_size as uint<32>) as uint<64>
                                 : 4UL;
                     child_rel = 8UL + adv + off_w;
                     if (version == 1UL)
@@ -1116,7 +1106,7 @@ fun h5policy_dtype_check = (int ios, H5PolicyProfile profile,
                     seen_len += [nlen];
 
                     var off_w = version >= 3UL
-                                ? h5policy_v3_memb_off_size(elm_size)
+                                ? get_v3_cmpd_memb_off_size(elm_size as uint<32>) as uint<64>
                                 : 4UL;
                     /* Modern compound datatypes shrink member-offset fields
                        based on parent element size; older versions always used

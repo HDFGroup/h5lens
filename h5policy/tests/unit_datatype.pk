@@ -1045,6 +1045,61 @@ expect("vlen_under_size_rejected",
        run_blob(dt_hdr(1UL, 9UL, 0UL, 1UL) + simple) == 20UL
        && has_code("H5_CORRUPT_DATATYPE_VLEN_SIZE"));
 
+/* 15. Version-3 compound member-offset width.  libhdf5 sizes the field as the
+   smallest byte count that holds the compound's element size: 1, 2, 3 or 4
+   bytes (3 for 65536..16777215).  A 4-byte read at 3-byte sizes decodes every
+   later member from the wrong place.  Both consumers -- the detailed validator
+   and the linear-depth preflight -- must use the shared ohdr_msgs.pk helper.  */
+fun v3_off = (uint<64> off, uint<64> w) byte[]:
+{
+    var all = [(off & 0xffUL) as byte, ((off .>> 8) & 0xffUL) as byte,
+               ((off .>> 16) & 0xffUL) as byte, ((off .>> 24) & 0xffUL) as byte];
+    return all[0:w];
+}
+
+fun v3_two_members = (uint<64> elm, uint<64> w, uint<64> off1) byte[]:
+{
+    return dt_hdr(3UL, 6UL, 2UL, elm)
+           + [97UB, 0UB] + v3_off(0UL, w) + simple
+           + [98UB, 0UB] + v3_off(off1, w) + simple;
+}
+
+fun v3_two_members_ok = (string name, uint<64> elm, uint<64> w) void:
+{
+    var blob = v3_two_members(elm, w, 4UL);
+    var c = run_blob(blob);
+    expect(name, c == blob'length && h5policy_finding_codes'length == 0UL);
+}
+
+v3_two_members_ok("v3_compound_65535_2byte_offsets_accepted", 65535UL, 2UL);
+v3_two_members_ok("v3_compound_65536_3byte_offsets_accepted", 65536UL, 3UL);
+v3_two_members_ok("v3_compound_16777215_3byte_offsets_accepted", 16777215UL, 3UL);
+v3_two_members_ok("v3_compound_16777216_4byte_offsets_accepted", 16777216UL, 4UL);
+
+/* Member 1's offset lies beyond the element: exact blob consumption with a
+   single bounds finding holds only when member 0 uses a 3-byte offset and
+   member 1 is decoded from the right position.  */
+var b15b = v3_two_members(65536UL, 3UL, 0xffffffUL);
+var c15b = run_blob(b15b);
+expect("v3_compound_65536_member1_oob_rejected",
+       c15b == b15b'length
+       && h5policy_finding_codes'length == 1UL
+       && has_code("H5_CORRUPT_DATATYPE_COMPOUND_MEMBER_BOUNDS"));
+
+/* Preflight follows single-member compound chains: the child starts after the
+   name and the member-offset field, so a wrong width loses the chain.  */
+var pf_v3 = simple;
+var pf_v3_n = 0UL;
+while (pf_v3_n < 200UL)
+    {
+        pf_v3 = dt_hdr(3UL, 6UL, 1UL, 65536UL) + [97UB, 0UB]
+                + v3_off(0UL, 3UL) + pf_v3;
+        pf_v3_n = pf_v3_n + 1UL;
+    }
+expect("preflight_deep_v3_compound_3byte_offset_rejected",
+       run_preflight(pf_v3) == 0
+       && has_code("H5_RESOURCE_DATATYPE_RECURSION_DEPTH"));
+
 /* Leave the global as the rest of the suite found it. */
 set_global_sizeof_offsets(0UB);
 

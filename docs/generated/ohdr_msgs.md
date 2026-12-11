@@ -532,14 +532,14 @@ Per-member descriptor for a version 2 compound datatype. Removes the legacy dime
 
 Pickle type: `compound_props3`.
 
-Per-member descriptor for a version 3 compound datatype. The member offset field is variable-width (1, 2, 4, or 8 bytes) determined by the total size of the compound element.
+Per-member descriptor for a version 3 or later compound datatype. The member offset uses the smallest byte width that can represent the total size of the compound element, not the value of the member offset.
 
 **Fields: Compound Properties - Datatype Version 3**
 
 | Field | Pickle identifier | Description |
 |-------|-------------------|-------------|
 | Memb Name | `memb_name` | NUL-terminated member name (no padding). |
-| Memb Off | `memb_off` | Variable-width byte offset of this member. Width is 1 byte if `elm_size < 256`, 2 bytes if `< 65536`, 4 bytes if `< 4 GB`, otherwise 8 bytes. |
+| Memb Off | `memb_off` | Variable-width byte offset of this member. Width is 1 byte if `elm_size < 256`, 2 bytes if `< 65536`, 3 bytes if `< 16777216`, otherwise 4 bytes. |
 | Memb Header | `memb_hdr` | 8-byte `dtype_hdr` describing this member's datatype. |
 | Memb Props | `memb_props` | Variable-length type-class properties for the member's datatype. |
 
@@ -548,7 +548,7 @@ Per-member descriptor for a version 3 compound datatype. The member offset field
 
 Pickle type: `enum_props`.
 
-Per-member name entry for version 1 and 2 enumerated datatypes. In version 3 the names are stored as plain NUL-terminated strings without padding.
+Per-member name entry for version 1 and 2 enumerated datatypes. In version 3 and later the names are stored as plain NUL-terminated strings without padding.
 
 **Fields: Enumeration Properties**
 
