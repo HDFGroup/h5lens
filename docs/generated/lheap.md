@@ -14,9 +14,10 @@ The data segment holds null-terminated strings, each padded with
 trailing zeros to an 8-byte boundary. Byte 0 of the segment is always a
 null byte serving as the empty-string sentinel. Unused regions are
 chained into a singly-linked free list; each free block records the
-offset of the next free block and its own size. Two sentinels mark the
-end of the list: an all-ones (undefined) value and the value 1
-(`H5HL_FREE_NULL`).
+offset of the next free block and its own size. A single sentinel marks the
+end of the list: the value 1 (`H5HL_FREE_NULL`). An all-ones value is
+not a sentinel; libhdf5 treats it as an out-of-range offset and refuses
+the heap.
 
 All fields are stored in little-endian byte order.
 
@@ -49,7 +50,7 @@ Local heap header (signature 'HEAP'). Records the size and file address of the d
 | Version | `version` | Local heap version. Must be 0. |
 | Reserved | `reserved` | Reserved. Must be zero (3 bytes). |
 | Data Seg Size Raw | `data_seg_size_raw` | Total number of bytes allocated for the data segment (`sizeof_lengths` bytes). |
-| Free List Head Raw | `free_list_head_raw` | Data-segment byte offset of the first free block (`sizeof_lengths` bytes). An all-ones (undefined) value or 1 indicates that the heap has no free blocks. |
+| Free List Head Raw | `free_list_head_raw` | Data-segment byte offset of the first free block (`sizeof_lengths` bytes). The value 1 (`H5HL_FREE_NULL`) indicates that the heap has no free blocks. An all-ones value is out of range and is not accepted. |
 | Data Seg Address Raw | `data_seg_addr_raw` | File address of the data segment's first byte (`sizeof_offsets` bytes). |
 
 

@@ -1,0 +1,246 @@
+/* Local-heap empty free-list sentinel regression (#153).
+ *
+ * libhdf5 has exactly one end-of-free-list value, H5HL_FREE_NULL == 1
+ * (src/H5HLpkg.h).  H5HL__hdr_deserialize refuses a free-list head that is not
+ * H5HL_FREE_NULL and is >= the data segment size, and H5HL__fl_deserialize
+ * only stops on H5HL_FREE_NULL, so an all-FF head or next pointer is an
+ * out-of-range offset and the heap is rejected.  lh_fl_is_empty used to accept
+ * all-FF too, and it would also read a 16-byte value with low byte 1 and a
+ * nonzero high limb as 1 because the decoder drops everything past byte 8.
+ *
+ * Part 1 checks lh_fl_is_empty on every supported length width.  Part 2 checks
+ * that print_local_heap returns on an all-FF head instead of mapping a free
+ * block at a wild offset.  Part 3 checks that h5policy accepts a head of 1 and
+ * rejects an all-FF head.  The h5policy pickles must be on POKE_LOAD_PATH.
+ */
+load h5_policy;
+load "lheap.pk";
+
+var failures = 0;
+fun expect_lheap = (string name, int cond) void:
+{
+    if (cond)
+        printf("PASS %s\n", name);
+    else {
+        printf("FAIL %s\n", name);
+        failures = failures + 1;
+    }
+}
+
+expect_lheap("sentinel_constant_is_one", H5_FORMAT_LHEAP_FREE_NULL == 1UL);
+
+/* ---- 1. lh_fl_is_empty across widths ----------------------------------- */
+
+expect_lheap("one_is_empty_2", lh_fl_is_empty([1UB, 0UB]) == 1);
+expect_lheap("one_is_empty_4", lh_fl_is_empty([1UB, 0UB, 0UB, 0UB]) == 1);
+expect_lheap("one_is_empty_8",
+             lh_fl_is_empty([1UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]) == 1);
+expect_lheap("one_is_empty_16",
+             lh_fl_is_empty([1UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+                             0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]) == 1);
+
+expect_lheap("all_ff_not_empty_2", lh_fl_is_empty([0xffUB, 0xffUB]) == 0);
+expect_lheap("all_ff_not_empty_4",
+             lh_fl_is_empty([0xffUB, 0xffUB, 0xffUB, 0xffUB]) == 0);
+expect_lheap("all_ff_not_empty_8",
+             lh_fl_is_empty([0xffUB, 0xffUB, 0xffUB, 0xffUB,
+                             0xffUB, 0xffUB, 0xffUB, 0xffUB]) == 0);
+expect_lheap("all_ff_not_empty_16",
+             lh_fl_is_empty([0xffUB, 0xffUB, 0xffUB, 0xffUB,
+                             0xffUB, 0xffUB, 0xffUB, 0xffUB,
+                             0xffUB, 0xffUB, 0xffUB, 0xffUB,
+                             0xffUB, 0xffUB, 0xffUB, 0xffUB]) == 0);
+
+expect_lheap("zero_not_empty_8",
+             lh_fl_is_empty([0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]) == 0);
+expect_lheap("two_not_empty_4", lh_fl_is_empty([2UB, 0UB, 0UB, 0UB]) == 0);
+
+expect_lheap("low_byte_one_with_high_limb_not_empty_16",
+             lh_fl_is_empty([1UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+                             1UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]) == 0);
+expect_lheap("low_byte_one_with_top_byte_set_not_empty_16",
+             lh_fl_is_empty([1UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+                             0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0x80UB]) == 0);
+
+/* ---- heap fixture shared by parts 2 and 3 ------------------------------ *
+ *
+ * 8-byte offsets and lengths: header at 0 (32 bytes), data segment at 32,
+ * 48 bytes long.  One free block at segment offset 16 (next, size) of 32
+ * bytes, so the segment is [0..16) used and [16..48) free.  Only the header's
+ * free-list head differs between the cases. */
+
+set_global_sizeof_offsets(8UB);
+set_global_sizeof_lengths(8UB);
+set_global_hdf5_base_addr([0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]);
+set_global_hdf5_declared_eof([80UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB]);
+
+var ios = open("*unit-lheap*");
+
+fun put_le8 = (uint<64> at, uint<64> v) void:
+{
+    var i = 0UL;
+    while (i < 8UL) {
+        byte @ ios : (at + i)#B = ((v .>> (8UL * i)) & 0xffUL) as byte;
+        i = i + 1UL;
+    }
+}
+
+fun put_heap = (uint<64> head, uint<64> first_next) void:
+{
+    byte[4] @ ios : 0#B  = ['H', 'E', 'A', 'P'];
+    byte[4] @ ios : 4#B  = [0UB, 0UB, 0UB, 0UB];
+    put_le8(8UL, 48UL);
+    put_le8(16UL, head);
+    put_le8(24UL, 32UL);
+    var i = 0UL;
+    while (i < 48UL) {
+        byte @ ios : (32UL + i)#B = 0UB;
+        i = i + 1UL;
+    }
+    byte[2] @ ios : 33#B = ['a', 0UB];
+    put_le8(48UL, first_next);   /* free block at segment offset 16 */
+    put_le8(56UL, 32UL);
+}
+
+/* ---- 2. the dumper terminates and reports a bad head ------------------- */
+
+put_heap(0xffffffffffffffffUL, 1UL);
+var dumped_ff = 0;
+print_local_heap(0#B);
+dumped_ff = 1;
+expect_lheap("print_local_heap_returns_on_all_ff_head", dumped_ff);
+expect_lheap("problem_reported_for_all_ff_head",
+             lh_fl_problem([0xffUB, 0xffUB, 0xffUB, 0xffUB,
+                            0xffUB, 0xffUB, 0xffUB, 0xffUB], 48UL, 32#B) != "");
+
+put_heap(16UL, 1UL);
+var dumped_ok = 0;
+print_local_heap(0#B);
+dumped_ok = 1;
+expect_lheap("print_local_heap_returns_on_valid_list", dumped_ok);
+expect_lheap("no_problem_for_valid_list",
+             lh_fl_problem([16UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB],
+                           48UL, 32#B) == "");
+
+/* A free block whose next pointer is all-FF is out of range as well, and a
+ * self-referential block must not loop the dumper. */
+put_heap(16UL, 0xffffffffffffffffUL);
+expect_lheap("problem_reported_for_all_ff_next",
+             lh_fl_problem([16UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB],
+                           48UL, 32#B) != "");
+put_heap(16UL, 16UL);
+expect_lheap("problem_reported_for_cycle",
+             lh_fl_problem([16UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB],
+                           48UL, 32#B) != "");
+var dumped_cycle = 0;
+print_local_heap(0#B);
+dumped_cycle = 1;
+expect_lheap("print_local_heap_returns_on_cycle", dumped_cycle);
+
+/* ---- 2b. free-block size and ordering regressions ----------------------- */
+
+var h16 = [16UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+var h32 = [32UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+
+/* A zero-size block would stall the string scan; an undersized one cannot
+ * hold its own header. */
+put_heap(16UL, 1UL);
+put_le8(56UL, 0UL);
+expect_lheap("problem_reported_for_zero_size_block",
+             lh_fl_problem(h16, 48UL, 32#B) != "");
+var dumped_zero = 0;
+print_local_heap(0#B);
+dumped_zero = 1;
+expect_lheap("print_local_heap_returns_on_zero_size_block", dumped_zero);
+
+put_heap(16UL, 1UL);
+put_le8(56UL, 8UL);
+expect_lheap("problem_reported_for_undersized_block",
+             lh_fl_problem(h16, 48UL, 32#B) != "");
+var dumped_small = 0;
+print_local_heap(0#B);
+dumped_small = 1;
+expect_lheap("print_local_heap_returns_on_undersized_block", dumped_small);
+
+/* An unterminated string that runs to the end of the segment must not be
+ * read past the segment (the file ends at the segment end). */
+put_heap(1UL, 1UL);
+var ui = 40UL;
+while (ui < 48UL) {
+    byte @ ios : (32UL + ui)#B = 'x' as byte;
+    ui = ui + 1UL;
+}
+var dumped_unterm = 0;
+print_local_heap(0#B);
+dumped_unterm = 1;
+expect_lheap("print_local_heap_returns_on_unterminated_string", dumped_unterm);
+
+/* Out-of-order but non-overlapping: head at 32, then 16.  */
+put_heap(32UL, 16UL);
+put_le8(48UL, 1UL);    /* block at 16: next = end, size 16 */
+put_le8(56UL, 16UL);
+put_le8(64UL, 16UL);   /* block at 32: next = 16, size 16 */
+put_le8(72UL, 16UL);
+expect_lheap("no_problem_for_unordered_list",
+             lh_fl_problem(h32, 48UL, 32#B) == "");
+var dumped_unordered = 0;
+print_local_heap(0#B);
+dumped_unordered = 1;
+expect_lheap("print_local_heap_returns_on_unordered_list", dumped_unordered);
+
+/* Overlapping blocks are rejected. */
+put_heap(32UL, 16UL);
+put_le8(48UL, 1UL);
+put_le8(56UL, 32UL);
+put_le8(64UL, 16UL);
+put_le8(72UL, 16UL);
+expect_lheap("problem_reported_for_overlap",
+             lh_fl_problem(h32, 48UL, 32#B) != "");
+
+/* ---- 3. h5policy accepts 1 and rejects all-FF -------------------------- */
+
+fun has_code = (string code) int:
+{
+    var i = 0UL;
+    while (i < h5policy_finding_codes'length) {
+        if (h5policy_finding_codes[i] == code)
+            return 1;
+        i = i + 1UL;
+    }
+    return 0;
+}
+
+fun policy_check_head = (uint<64> head) void:
+{
+    put_heap(head, 1UL);
+    h5policy_reset_findings;
+    h5policy_reset_traversal_state;
+    h5policy_eof = 0UL;
+    h5policy_has_eof = 0;
+    h5policy_walk_deadline = 0L;
+    h5policy_walk_operation_limit = 0xffffffffffffffffUL;
+    global_sizeof_offsets = 8UB;
+    global_sizeof_lengths = 8UB;
+    h5policy_local_heap_data_addr(ios, H5_UNTRUSTED_STRICT, 0UL,
+                                  iosize(ios)/#B, 0#B, "/u");
+}
+
+policy_check_head(1UL);
+expect_lheap("h5policy_accepts_head_one",
+             !has_code("H5_CORRUPT_LOCAL_HEAP_FREE_LIST")
+             && h5policy_finding_codes'length == 0);
+
+policy_check_head(16UL);
+expect_lheap("h5policy_accepts_valid_free_block",
+             h5policy_finding_codes'length == 0);
+
+policy_check_head(0xffffffffffffffffUL);
+expect_lheap("h5policy_rejects_all_ff_head",
+             has_code("H5_CORRUPT_LOCAL_HEAP_FREE_LIST"));
+
+close(ios);
+if (failures != 0) {
+    printf("UNIT LHEAP: %i32d failure(s)\n", failures);
+    exit(1);
+}
+printf("UNIT LHEAP: all passed\n");
