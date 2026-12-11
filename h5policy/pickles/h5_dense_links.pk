@@ -396,7 +396,7 @@ fun h5policy_validate_link_payload = (int ios,
                                                 payload_off + cur#B,
                                                 global_sizeof_offsets as uint<64>);
             var target = hdf5_addr_to_file_u64(bytes_to_u64_le(target_raw));
-            if (!h5policy_msg_addr_is_undef(target_raw))
+            if (!is_undef_bytes(target_raw))
                 {
                     var ok = h5policy_checked_addr_range(target, 1UL,
                                                          h5policy_ceiling(ios),
@@ -537,22 +537,10 @@ fun h5policy_validate_link_payload = (int ios,
         }
 }
 
-var h5policy_dense_checksummed_blocks = uint<64>[]();
 /* Set only after a dense-link FRHP header has passed its checksum.  The
    link-info wrapper then follows the independent FSHD/FSSE metadata edge with
    its H5WalkContext without duplicating diagnostics for a bad FRHP header. */
 var h5policy_dense_link_frhp_trusted = 0;
-
-/* Fractal heap blocks can be reached by both dense-link and dense-attribute
-   paths.  Remember which block checksums have already been verified so shared
-   references do not multiply checksum work in forensic walks.  */
-fun h5policy_dense_mark_checksummed = (uint<64> addr) int:
-{
-    if (h5policy_seen_u64(h5policy_dense_checksummed_blocks, addr))
-        return 0;
-    h5policy_dense_checksummed_blocks += [addr];
-    return 1;
-}
 
 /* Small integer-width helpers for fractal heap IDs.  Heap object offsets are
    sized by the maximum heap address bits; object lengths are the minimum bytes
@@ -574,47 +562,18 @@ fun h5policy_bytes_for_limit = (uint<64> limit) uint<64>:
     return nbytes;
 }
 
-/* Poke has no built-in integer log2 helper in this style, and fractal heap row
-   geometry is specified in powers of two.  */
-fun h5policy_floor_log2 = (uint<64> value) uint<64>:
-{
-    var v = value;
-    var n = 0UL;
-    while ((v .>> 1UL) > 0UL)
-        {
-            v = v .>> 1UL;
-            n = n + 1UL;
-        }
-    return n;
-}
-
-/* Verify a structure whose checksum is the final four bytes over all preceding
-   bytes.  Several dense-storage structures share this convention.  */
+/* Dense-storage flavour of the shared trailing-checksum check.  A checksum
+   mismatch is reported but does not stop the walk (returns 1); only a block
+   that is too small or outside the file returns 0.  Blocks already verified
+   by another walker are not re-hashed.  */
 fun h5policy_dense_verify_trailing_checksum = (int ios, H5PolicyProfile profile,
                                                uint<64> addr, uint<64> total_size,
                                                uint<64> file_size, string object,
                                                string what) int:
 {
-    if (total_size < 4UL)
-        {
-            h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
-                                addr#B, object, what + " checksum field outside block");
-            return 0;
-        }
-    if (!h5policy_checked_addr_range(addr, total_size, file_size,
-                                     what + " outside file", addr#B, object))
-        return 0;
-    if (!h5policy_dense_mark_checksummed(addr))
-        return 1;
-
-    var body_size = total_size - 4UL;
-    var body = h5policy_msg_bytes(ios, profile, addr#B, body_size);
-    var stored = lookup3_u32_le(h5policy_msg_bytes(ios, profile,
-                                                   addr#B + body_size#B, 4UL));
-    if (lookup3_hashlittle(body, 0) != stored)
-        h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM", "corrupt",
-                            addr#B, object, what + " checksum mismatch");
-    return 1;
+    return h5policy_verify_trailing_checksum(ios, profile, addr, total_size,
+                                             file_size, object, what, 1)
+           != H5POLICY_CHECKSUM_UNUSABLE;
 }
 
 /* Compute the on-disk fractal heap header size, including optional filter
@@ -749,7 +708,7 @@ fun h5policy_validate_frhp_doubling_table = (
                                 what + " doubling-table maximum heap size exceeds the file length width");
             return 0;
         }
-    if (h5policy_floor_log2(start_size) + h5policy_floor_log2(table_width)
+    if (log2_pow2(start_size) + log2_pow2(table_width)
         > max_heap_bits)
         {
             h5policy_emit_error("H5_CORRUPT_FRACTAL_HEAP_DOUBLING_TABLE",
@@ -770,8 +729,8 @@ fun h5policy_frhp_iblock_size = (uint<64> nrows, uint<64> table_width,
 {
     var o = global_sizeof_offsets as uint<64>;
     var el = global_sizeof_lengths as uint<64>;
-    var max_direct_rows = h5policy_floor_log2(max_direct_size)
-                          - h5policy_floor_log2(start_size) + 2UL;
+    var max_direct_rows = log2_pow2(max_direct_size)
+                          - log2_pow2(start_size) + 2UL;
     var ndir = nrows <= max_direct_rows
                ? nrows * table_width
                : max_direct_rows * table_width;
@@ -1017,10 +976,10 @@ fun h5policy_frhp_locate = (int ios, H5PolicyProfile profile,
             return root_addr + heap_obj_off;
         }
 
-    var first_row_bits = h5policy_floor_log2(start_size)
-                         + h5policy_floor_log2(width);
-    var max_direct_rows = h5policy_floor_log2(max_direct_size)
-                          - h5policy_floor_log2(start_size) + 2UL;
+    var first_row_bits = log2_pow2(start_size)
+                         + log2_pow2(width);
+    var max_direct_rows = log2_pow2(max_direct_size)
+                          - log2_pow2(start_size) + 2UL;
     var prefix_size = 5UL + (global_sizeof_offsets as uint<64>) + off_size;
     var entry_size = global_sizeof_offsets as uint<64>;
     var cur_addr = root_addr;
@@ -1052,7 +1011,7 @@ fun h5policy_frhp_locate = (int ios, H5PolicyProfile profile,
                 }
             else
                 {
-                    var high_bit = h5policy_floor_log2(local_off);
+                    var high_bit = log2_pow2(local_off);
                     var off_mask = 1UL <<. high_bit;
                     row = (high_bit - first_row_bits) + 1UL;
                     row_block_size = start_size <<. (row - 1UL);
@@ -1069,7 +1028,7 @@ fun h5policy_frhp_locate = (int ios, H5PolicyProfile profile,
                 return 0xffffffffffffffffUL;
 
             var addr_raw = h5policy_msg_bytes(ios, profile, entry_off#B, entry_size);
-            if (h5policy_msg_addr_is_undef(addr_raw))
+            if (is_undef_bytes(addr_raw))
                 return 0xffffffffffffffffUL;
 
             var child_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(addr_raw));
@@ -1089,7 +1048,7 @@ fun h5policy_frhp_locate = (int ios, H5PolicyProfile profile,
                 }
 
             cur_addr = child_addr;
-            cur_nrows = row - h5policy_floor_log2(width);
+            cur_nrows = row - log2_pow2(width);
             cur_block_off = child_block_off;
         }
 
@@ -1960,7 +1919,7 @@ fun h5policy_dense_corder_node = (int ios, H5PolicyProfile profile,
             var child_nrec = h5policy_msg_u64_at(ios, profile,
                                                  ptr_off#B + o#B,
                                                  nrec_bytes);
-            if (h5policy_msg_addr_is_undef(child_raw) || child_nrec == 0UL)
+            if (is_undef_bytes(child_raw) || child_nrec == 0UL)
                 {
                     h5policy_emit_error("H5_CORRUPT_V2_BTREE_CHILD_POINTER",
                                         "corrupt", ptr_off#B, object,
@@ -2124,7 +2083,7 @@ fun h5policy_walk_dense_corder_btree = (
                             btree_addr#B + (18UL + o)#B, object,
                             "dense name and creation-order indexes contain different record counts");
 
-    if (h5policy_msg_addr_is_undef(root_raw))
+    if (is_undef_bytes(root_raw))
         {
             if (nroot != 0UL || total_nrec != 0UL)
                 h5policy_emit_error("H5_CORRUPT_V2_BTREE_ROOT", "corrupt",
@@ -2298,7 +2257,7 @@ fun h5policy_dense_links_node = (int ios, H5PolicyProfile profile,
             var child_raw = h5policy_msg_bytes(ios, profile, ptr_off#B, o);
             var child_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(child_raw));
             var child_nrec = h5policy_msg_u64_at(ios, profile, ptr_off#B + o#B, nrec_bytes);
-            if (h5policy_msg_addr_is_undef(child_raw))
+            if (is_undef_bytes(child_raw))
                 h5policy_dense_name_walk_valid = 0;
             else
                 {
@@ -2373,7 +2332,7 @@ fun h5policy_frhp_huge_records = (int ios, H5PolicyProfile profile,
             prev_id = id;
             have_prev = 1;
 
-            if (h5policy_msg_addr_is_undef(addr_raw))
+            if (is_undef_bytes(addr_raw))
                 h5policy_emit_error("H5_CORRUPT_FRACTAL_HEAP_HUGE_OBJECT",
                                     "corrupt", r#B, object,
                                     h5policy_frhp_huge_role + " huge object has an undefined address");
@@ -2514,7 +2473,7 @@ fun h5policy_frhp_huge_node = (int ios, H5PolicyProfile profile,
             var child_raw = h5policy_msg_bytes(ios, profile, ptr_off#B, o);
             var child_nrec = h5policy_msg_u64_at(ios, profile,
                                                  ptr_off#B + o#B, nrec_bytes);
-            if (h5policy_msg_addr_is_undef(child_raw) || child_nrec == 0UL)
+            if (is_undef_bytes(child_raw) || child_nrec == 0UL)
                 {
                     h5policy_emit_error("H5_CORRUPT_V2_BTREE_CHILD_POINTER",
                                         "corrupt", ptr_off#B, object,
@@ -2639,7 +2598,7 @@ fun h5policy_walk_frhp_huge_index = (int ios, H5PolicyProfile profile,
                                 h5policy_frhp_huge_role + " huge-object index record size is invalid");
             return 1;
         }
-    if (h5policy_msg_addr_is_undef(root_raw))
+    if (is_undef_bytes(root_raw))
         {
             if (num_root != 0UL || total_nrec != 0UL)
                 h5policy_emit_error("H5_CORRUPT_V2_BTREE_ROOT_COUNT", "corrupt",
@@ -2813,7 +2772,7 @@ fun h5policy_walk_dense_links = (int ios, H5PolicyProfile profile,
        below has to come after this and not before it.  */
     var huge_raw = h5policy_msg_bytes(ios, profile,
                                       fheap_addr#B + (14UL + el)#B, o);
-    var huge_defined = !h5policy_msg_addr_is_undef(huge_raw);
+    var huge_defined = !is_undef_bytes(huge_raw);
     var nhuge = h5policy_msg_u64_at(ios, profile,
                                     fheap_addr#B + (14UL + (7UL * el) + (2UL * o))#B,
                                     el);
@@ -2850,7 +2809,7 @@ fun h5policy_walk_dense_links = (int ios, H5PolicyProfile profile,
     /* An undefined doubling-table root means the heap has no MANAGED blocks.
        With huge objects present that is an ordinary heap and the walk goes on;
        with none it is an empty heap this walker still does not model.  */
-    if (h5policy_msg_addr_is_undef(root_raw) && !huge_defined)
+    if (is_undef_bytes(root_raw) && !huge_defined)
         return 0;
     if (1UL + off_size + len_size > 7UL)
         {
@@ -2921,7 +2880,7 @@ fun h5policy_walk_dense_links = (int ios, H5PolicyProfile profile,
                                 "dense link name index B-tree has the wrong record type");
             return 1;
         }
-    if (h5policy_msg_addr_is_undef(bt_root_raw))
+    if (is_undef_bytes(bt_root_raw))
         return 0;
     if (record_size != 11UL)
         {
@@ -3060,7 +3019,7 @@ fun h5policy_validate_linfo_payload = (int ios,
             var corder_btree_raw = h5policy_msg_bytes(
                 ios, profile, payload_off + cur#B,
                 global_sizeof_offsets as uint<64>);
-            corder_is_undef = h5policy_msg_addr_is_undef(corder_btree_raw);
+            corder_is_undef = is_undef_bytes(corder_btree_raw);
             if (!corder_is_undef)
                 corder_btree_addr = hdf5_addr_to_file_u64(
                     bytes_to_u64_le(corder_btree_raw));
@@ -3074,8 +3033,8 @@ fun h5policy_validate_linfo_payload = (int ios,
                             "corrupt", payload_off + cur#B, object,
                             "link-info message has trailing bytes");
 
-    var fheap_is_undef = h5policy_msg_addr_is_undef(fheap_raw);
-    var name_is_undef = h5policy_msg_addr_is_undef(name_btree_raw);
+    var fheap_is_undef = is_undef_bytes(fheap_raw);
+    var name_is_undef = is_undef_bytes(name_btree_raw);
     if (fheap_is_undef != name_is_undef)
         {
             h5policy_emit_error("H5_CORRUPT_LINK_INFO_ADDRESS_PAIR", "corrupt",

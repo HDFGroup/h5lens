@@ -381,7 +381,7 @@ for `HGOTO_ERROR`: the branch would also need to release the
 currently-protected internal node before returning, exactly as its sibling
 branch already does, or the resource leak persists even with a clean error
 path. On the `h5policy` side, `h5_btree2.pk` already has a related check
-(`H5_CORRUPT_V2_BTREE_SUBTREE_COUNT`, `h5_btree2.pk:433 (child_total < child_nrec)`) — but it only catches a *local*
+(`H5_CORRUPT_V2_BTREE_SUBTREE_COUNT`, `h5_btree2.pk:486 (child_total < child_nrec)`) — but it only catches a *local*
 inconsistency, one child pointer's `all_nrec` being less than its own
 `node_nrec` (confirmed by reading the check itself: `child_total <
 child_nrec`, which our fixture's corruption — `all_nrec` reduced to 100
@@ -657,8 +657,8 @@ write-path lifecycle management. `H5HFman.c` holds row 4.
 |---|---|---|---|---|---|
 | 1 | A free-space section's class actually has a `deserialize` callback before it's called | `H5FScache.c:1013` — a section's on-disk type byte decoded raw; the real check that follows (`:1019-1020`) only confirms the value is *in-bounds*, not that the resulting class has a callback | `H5FScache.c:1024` (`assert(fspace->sect_cls[sect_type].deserialize)`) | **Measured: real crash, isolated to a single byte.** Fractal heap's `INDIRECT` free-space-section class is a valid, in-bounds registered class (index 3) whose `.deserialize` is `NULL` by design — its own comment states objects of this class "should never be in section manager." Nothing stops a corrupted file's section-type byte from claiming to be 3 anyway. One byte flipped (an existing section's type, `0→3`) on an otherwise-untouched real file: stock build `SIGSEGV`; the reused ASan build confirms a direct call through address 0 (pinned down without a debugger — attach is blocked at the OS level in this environment — by computing the address offset between the built binary and the running process from known symbols, then applying that offset to the crash's return-address register). Reachable via an ordinary write to the group (e.g. `H5Gcreate2`/`H5Lcreate` adding a link), when the heap's free-space manager is consulted for space and loads the on-disk section list — *not* via read/iterate (a read-only `H5Literate2`/`Group.keys()` over the same corrupted file completes cleanly, and `h5stat -s` never loads these sections; this corrects an earlier "reachable via read" phrasing). The sibling `NORMAL_ROW` class (index 2) has an equally `NULL` `.deserialize` slot, and the shared dispatch gives it no guard beyond the same in-bounds check, so a type byte of `2` reaches the identical masked `assert`. **Confirmed empirically (2026-10-06):** a one-byte fixture (an existing `SINGLE` section's type `0→2`, section-list checksum resealed) makes an asserts-live build abort at exactly `H5FScache.c:1024` (`H5FS__cache_sinfo_deserialize`, `Assertion 'fspace->sect_cls[sect_type].deserialize' failed`) on a link insert, while the same insert on the untouched seed exits 0; the type-`3` SIGSEGV above is the release-mode (`-DNDEBUG`) face of that same line, which type `2` reaches identically | **Closed** 2026-11-12: `H5_CORRUPT_FSM_SECTION_TYPE` now rejects any fractal-heap section class above `FIRST_ROW` (`h5_frhp_fspace.pk`), guarded by `malformed/bad_frhp_section_class.h5`. Reverting *that check alone* makes the fixture accepted again, so the guard is not standing in for an earlier one — which matters here, because the earlier rejections on more elaborate byte-surgery fixtures were confirmed *incidental* via a controlled isolation test (the identical recipe with a non-zero, still-nonsensical payload crashed identically), and this row sat at "confirmed gap" when re-measured on 2026-10-30. `registry/cases/fsm-section-class-not-serialized.yml` |
 | 2 | An indirect free-space section's `nentries` must be positive before it drives a span-size computation | `H5HFsection.c:3730-3731` — `nentries` decoded raw via `UINT16DECODE`, zero validation at the decode site, not even an assert | `H5HFdtable.c:278` (`assert(num_entries > 0)`, inside `H5HF__dtable_span_size`) | **Measured: real heap-buffer-overflow.** `nentries=0` underflows `end_entry = (start_entry+nentries)-1` (unsigned) to `0xFFFFFFFF`; `H5HF__dtable_span_size`'s row-accumulation loop then reads `row_block_size[row]` far past the real, `max_root_rows`-sized array. ASan: `heap-buffer-overflow READ of size 8, 0 bytes after a 176-byte region`, `H5HFdtable.c:303`. Reachable via an ordinary write (`H5Dcreate2` adding a link) — but only when the corrupted section is typed `FIRST_ROW`; the identical payload under type `INDIRECT` hits finding 1's null-callback crash first, before this arithmetic is ever reached | **Closed** by `666faff` (2026-10-04), which rejects it as `H5_CORRUPT_FHEAP_INDIRECT_SECTION_ROW`. When this row was written, a controlled A/B test showed the gap: the identical recipe with a valid `nentries=4` was rejected *identically*, so that rejection had nothing to do with `nentries`. Re-measured 2026-10-30: `nentries=0` is rejected and the `nentries=1` control is accepted |
-| 3 | The header's doubling-table geometry is legal: `width` nonzero and a power of two, block sizes nonzero and powers of two, maximum heap size nonzero | `H5HFcache.c:246` — `width` and the other geometry fields decoded raw, no check at the decode site itself | `H5HFhdr.c:314-337` — the rules exist only in `H5HF__hdr_create`, inside `#ifndef NDEBUG`, and are never applied on read | **Measured: crash (`SIGSEGV`), read path.** `width` set to 0, one field, on a dense-link heap and a dense-attribute heap: an ordinary `H5Literate2` / `H5Aiterate2` crashes, as does `h5dump -H`. With `width` 0 the free-space loop in `H5HF__hdr_compute_free_space` (`H5HFhdr.c:157-160`) can never reach its target, so it walks off the end of its row arrays until it faults. An asserts-enabled build stops earlier, at a different assert-only guard: `assert(POWER_OF_TWO(n))` in `H5VM_log2_of2`. Same shape as Extensible arrays' create-path-only geometry checks, above. Full history in `registry/cases/fractal-heap-doubling-table.yml` | Confirmed: dedicated checks (`H5_CORRUPT_FRACTAL_HEAP_DOUBLING_TABLE`, `h5_dense_links.pk:691 (table_width == 0UL)`) mirror the create-time zero and power-of-two rules — not a gap |
-| 4 | A direct block's stored heap offset (`block_off`) matches where the block actually sits, so every object it holds lies at or after it | `H5HFcache.c:1792` — `block_off` decoded raw in the direct-block deserializer and never compared with the block's real position | `H5HFman.c:387` (`assert((obj_off - dblock->block_off) < (hsize_t)dblock_size)`); the two real checks that follow are defeated when the subtraction wraps | **Measured: heap under-read, then an error.** One field changed, the first direct block's stored `block_off` inflated by `d`, checksum resealed: for some `d` (28 and 56 here) the link decoder reads 7 bytes *before* the direct-block buffer — a guard page placed before the buffer faults at `H5Olink.c:121` — and a Release build then rejects the garbage version byte. Every other inflation fails with an ordinary error. In every case the group's links become unreadable | **None — confirmed coverage gap.** Accepts every inflated file: it computes block offsets from the heap geometry (`h5_dense_links.pk:1028 (cur_block_off)`) and never checks the stored one |
+| 3 | The header's doubling-table geometry is legal: `width` nonzero and a power of two, block sizes nonzero and powers of two, maximum heap size nonzero | `H5HFcache.c:246` — `width` and the other geometry fields decoded raw, no check at the decode site itself | `H5HFhdr.c:314-337` — the rules exist only in `H5HF__hdr_create`, inside `#ifndef NDEBUG`, and are never applied on read | **Measured: crash (`SIGSEGV`), read path.** `width` set to 0, one field, on a dense-link heap and a dense-attribute heap: an ordinary `H5Literate2` / `H5Aiterate2` crashes, as does `h5dump -H`. With `width` 0 the free-space loop in `H5HF__hdr_compute_free_space` (`H5HFhdr.c:157-160`) can never reach its target, so it walks off the end of its row arrays until it faults. An asserts-enabled build stops earlier, at a different assert-only guard: `assert(POWER_OF_TWO(n))` in `H5VM_log2_of2`. Same shape as Extensible arrays' create-path-only geometry checks, above. Full history in `registry/cases/fractal-heap-doubling-table.yml` | Confirmed: dedicated checks (`H5_CORRUPT_FRACTAL_HEAP_DOUBLING_TABLE`, `h5_dense_links.pk:650 (table_width == 0UL)`) mirror the create-time zero and power-of-two rules — not a gap |
+| 4 | A direct block's stored heap offset (`block_off`) matches where the block actually sits, so every object it holds lies at or after it | `H5HFcache.c:1792` — `block_off` decoded raw in the direct-block deserializer and never compared with the block's real position | `H5HFman.c:387` (`assert((obj_off - dblock->block_off) < (hsize_t)dblock_size)`); the two real checks that follow are defeated when the subtraction wraps | **Measured: heap under-read, then an error.** One field changed, the first direct block's stored `block_off` inflated by `d`, checksum resealed: for some `d` (28 and 56 here) the link decoder reads 7 bytes *before* the direct-block buffer — a guard page placed before the buffer faults at `H5Olink.c:121` — and a Release build then rejects the garbage version byte. Every other inflation fails with an ordinary error. In every case the group's links become unreadable | **None — confirmed coverage gap.** Accepts every inflated file: it computes block offsets from the heap geometry (`h5_dense_links.pk:987 (cur_block_off)`) and never checks the stored one |
 
 **Recommendation for finding 1, the null-deserialize-callback dispatch (not
 implemented here):** on the libhdf5 side, the assert at `H5FScache.c:1024`
@@ -732,7 +732,7 @@ survived direct measurement:
 
 - **`curr_root_rows`**, feeding an iblock read-size/malloc-size computation
   guarded only by `assert(nrows > 0)`. A real fixture (inflated 8→60,000)
-  is rejected outright by `h5policy` (`H5_CORRUPT_LENGTH_OVERFLOW`, `h5_dense_links.pk:884-886 (fractal heap indirect block)`) — not a
+  is rejected outright by `h5policy` (`H5_CORRUPT_LENGTH_OVERFLOW`, `h5_dense_links.pk:843-845 (fractal heap indirect block)`) — not a
   gap — and, measured directly at the libhdf5-C-API level (not just via
   h5py, where a SIGABRT reproduces but is a binding-layer issue out of this
   catalog's scope), a completely separate, generic, always-on check
@@ -795,7 +795,7 @@ unconditionally):
 
 | # | Invariant | Root cause | Guard site(s) | Consequence | `h5policy` |
 |---|---|---|---|---|---|
-| 1 | A filtered chunk's stored `nbytes` must clear the pipeline's fixed framing before the chunk is read | `H5Olayout.c:401` (single-chunk, raw decode); the indexed forms decode the same field in their own record callbacks | `H5Dchunk.c:3117` asserts the chunk block is either address-defined with a positive length or address-undefined with zero length, which catches only the `nbytes == 0` case; `nbytes` of 1–3 passes that assert and reaches the filter unguarded | **Measured, both faces.** `nbytes == 0`: debug build `SIGABRT` at the `H5Dchunk.c:3117` assert (assert-masked — under `-DNDEBUG` it proceeds with a defined address and zero length into the filter path). `nbytes` of 1, 3: `SIGSEGV` — the fletcher32 `size − 4` underflow — which is *not* assert-masked and so reaches a Release build too. Both measured on a filtered single-chunk fixture (one chunk, fletcher32), object-header checksum resealed | **Not a gap.** `h5policy` rejects all three: `H5_CORRUPT_CHUNK_STORED_SIZE` "single-chunk chunk record has a zero stored size" for 0, and "filtered chunk record is smaller than the pipeline's fixed framing" (`h5policy/pickles/h5_validate.pk:681 (filtered chunk record is smaller than the pipeline's fixed framing)`) for 1 and 3 — the same framing floor the four indexed paths use |
+| 1 | A filtered chunk's stored `nbytes` must clear the pipeline's fixed framing before the chunk is read | `H5Olayout.c:401` (single-chunk, raw decode); the indexed forms decode the same field in their own record callbacks | `H5Dchunk.c:3117` asserts the chunk block is either address-defined with a positive length or address-undefined with zero length, which catches only the `nbytes == 0` case; `nbytes` of 1–3 passes that assert and reaches the filter unguarded | **Measured, both faces.** `nbytes == 0`: debug build `SIGABRT` at the `H5Dchunk.c:3117` assert (assert-masked — under `-DNDEBUG` it proceeds with a defined address and zero length into the filter path). `nbytes` of 1, 3: `SIGSEGV` — the fletcher32 `size − 4` underflow — which is *not* assert-masked and so reaches a Release build too. Both measured on a filtered single-chunk fixture (one chunk, fletcher32), object-header checksum resealed | **Not a gap.** `h5policy` rejects all three: `H5_CORRUPT_CHUNK_STORED_SIZE` "single-chunk chunk record has a zero stored size" for 0, and "filtered chunk record is smaller than the pipeline's fixed framing" (`h5policy/pickles/h5_validate.pk:666 (filtered chunk record is smaller than the pipeline's fixed framing)`) for 1 and 3 — the same framing floor the four indexed paths use |
 | 2 | A chunk's size, the product of its dimensions, must not overflow before a chunk buffer is sized from it | `H5Dchunk.c:917-919` — each dimension is checked, but their product is accumulated with no overflow check, so a product of 2⁶⁴ or more wraps: exactly 2⁶⁴ to 0, and 2⁶⁴ + 32 to 32. The check right after the loop (`H5Dchunk.c:925`) compares two 64-bit values, so it cannot detect the wrap | `H5Dchunk.c:5317` (`assert(layout->u.chunk.size > 0)`, in `H5D__chunk_lock`), which catches only a wrap to exactly 0 — the only real size check (`H5Dchunk.c:1251`) is an upper bound, which any wrapped size passes | **Measured, both faces: crash (`SIGSEGV`), read and write.** `H5VM_memcpyvv` indexes a chunk buffer sized from the wrapped product with offsets computed from the real dimensions (layout v4 and v5). Wrap to 0: an ordinary one-element `H5Dwrite` makes a wild write of the caller's data and, once the chunk is allocated in the file, a read-only `H5Dread` of a non-origin element faults too; an asserts-enabled build stops at an assert instead. Wrap to a small nonzero size (32 bytes): the assert passes, so with the chunk allocated in the file, read and write fault on every build, asserts-enabled included. An earlier measurement found reads clean only because its fixtures left the chunk unallocated, so the read returned the fill value without touching the buffer. Full history in `registry/cases/chunk-dim-product-64bit-overflow.yml` | Confirmed: dedicated check (`H5_CORRUPT_CHUNK_SIZE_PRODUCT_OVERFLOW`, `h5_layout.pk:213 (dim > H5POLICY_CHUNK_SIZE_UNKNOWN / acc)`) — not a gap |
 
 **This invariant bites filtered chunks specifically.** A non-filtered
@@ -1024,7 +1024,7 @@ two real fixtures — one where the root is directly a leaf, one where it's
 an internal node — reseal the node's own header checksum, nothing else
 touched. `h5policy --profile untrusted-strict` rejects both outright, with
 a *dedicated* check (`H5_CORRUPT_V2_BTREE_NODE_SIZE`, "used node bytes
-exceed its declared node size"; leaf: `h5_dense_links.pk:1611 (leaf_need > node_size)`, internal: `h5_dense_links.pk:2247 (node_need > node_size)`) — so the field itself is not an `h5policy`
+exceed its declared node size"; leaf: `h5_dense_links.pk:1570 (leaf_need > node_size)`, internal: `h5_dense_links.pk:2206 (node_need > node_size)`) — so the field itself is not an `h5policy`
 gap. Reachable via ordinary group/link iteration
 (`H5Literate2`/`h5py`'s `Group.keys()`). Real consequence:
 
@@ -1211,7 +1211,7 @@ object headers).
 **`h5policy` coverage: not a gap for either layer.** `--profile
 untrusted-strict` correctly rejects both mutants — the inner-entry
 corruption via `H5_CORRUPT_BAD_CHECKSUM`, "object-header checksum
-mismatch," at offset 48, `h5_validate.pk:1283-1287 (checksum != stored_checksum)`; the outer-block corruption via the same code,
+mismatch," at offset 48, `h5_validate.pk:1264-1268 (checksum != stored_checksum)`; the outer-block corruption via the same code,
 "metadata cache image checksum mismatch," at offset 2766, `h5_messages.pk:2089 (image_checksum != stored_checksum)` — because
 `h5policy`'s own cache-image handling independently computes and verifies
 both the block's own checksum and each replayed entry's checksum against
@@ -1307,7 +1307,7 @@ checksum resealed). Triggered via ordinary `H5Literate2`.
   themselves do nothing.
 - **Header + corrupted heap ID**: `h5policy --profile untrusted-strict`
   rejects (`H5_CORRUPT_FRACTAL_HEAP_ID`, "cannot be resolved in file
-  bounds", `h5_dense_links.pk:1531 (H5_CORRUPT_FRACTAL_HEAP_ID)`) — but see below. Real libhdf5: stock `SIGSEGV`; ASan confirms
+  bounds", `h5_dense_links.pk:1490 (H5_CORRUPT_FRACTAL_HEAP_ID)`) — but see below. Real libhdf5: stock `SIGSEGV`; ASan confirms
   `heap-buffer-overflow READ of size 8` at `H5HF__dtable_lookup`
   (`H5HFdtable.c:156`), landing in the `row_block_size[]`/`row_block_off[]`
   region sized by the (shrunk) `max_root_rows`, via the exact predicted
@@ -1321,11 +1321,11 @@ incidental/artifactual rejection the way finding 2's `nentries` A/B test
 did). Tracing *why* it's caught: `h5policy` never calls into libhdf5's
 `H5HF__dtable_lookup` at all — it independently re-derives the same
 row/column navigation arithmetic itself, in `h5policy_frhp_locate`
-(`h5policy/pickles/h5_dense_links.pk:969-1062 (h5policy_frhp_locate)`), and that reimplementation
+(`h5policy/pickles/h5_dense_links.pk:963-1056 (h5policy_frhp_locate)`), and that reimplementation
 happens to include the exact bound libhdf5's own C code is missing:
 
 ```
-if (row >= cur_nrows || col >= width) return 0xffffffffffffffffUL;   /* h5_dense_links.pk:1028 (row >= cur_nrows) */
+if (row >= cur_nrows || col >= width) return 0xffffffffffffffffUL;   /* h5_dense_links.pk:1022 (row >= cur_nrows) */
 ```
 
 That sentinel is what actually reaches the surface as
@@ -1340,7 +1340,7 @@ from `h5policy` to libhdf5 — port its existing bound into
 `row >= max_root_rows`-equivalent bound into libhdf5's
 `H5HF__dtable_lookup` itself (`H5HFdtable.c:135-160`), right after `*row`
 is computed at line 156 and before it indexes `row_block_size[*row]` —
-using `h5_dense_links.pk:1028 (row >= cur_nrows)` as the reference implementation for what
+using `h5_dense_links.pk:1022 (row >= cur_nrows)` as the reference implementation for what
 the check should look like, since `h5policy`'s version has already been
 measured to catch exactly the corruption that crashes real libhdf5.
 
@@ -1551,7 +1551,7 @@ dimension (10 → 867,583,393,802), leaving the Fixed Array's capacity at 4.
 **`h5policy` coverage: not a gap.** It rejects the file by comparing the
 stored capacity with the one the extent implies
 (`H5_CORRUPT_FIXED_ARRAY_EXTENT_MISMATCH`,
-`h5_validate.pk:1003 (expected_nelmts != h5policy_fixed_array_nelmts)`). Full
+`h5_validate.pk:988 (expected_nelmts != h5policy_fixed_array_nelmts)`). Full
 history in `registry/cases/fixed-array-extent-mismatch.yml`.
 
 **Why this sits here and not in the main table:** the relationship that

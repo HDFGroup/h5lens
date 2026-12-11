@@ -384,7 +384,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                     var ohdr_raw = h5policy_msg_bytes(ios, profile, eoff#B + l#B, o);
                     var ohdr_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(ohdr_raw));
 
-                    if (!h5policy_msg_addr_is_undef(ohdr_raw))
+                    if (!is_undef_bytes(ohdr_raw))
                         {
                             if (ohdr_addr < file_size)
                                 {
@@ -583,7 +583,7 @@ fun h5policy_walk_group_btree = (int ios, H5PolicyProfile profile, H5WalkContext
             var child_raw = h5policy_msg_bytes(ios, profile, child_off#B, o);
             var child_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(child_raw));
 
-            if (!h5policy_msg_addr_is_undef(child_raw))
+            if (!is_undef_bytes(child_raw))
                 {
                     /* Internal nodes recurse through the same key/child shape;
                        leaf children are SNOD addresses.  Both paths share the
@@ -674,8 +674,8 @@ fun h5policy_validate_stab_payload = (int ios,
        Reported per address with literal messages rather than one composed
        string, so tools/message_routing.py can analyze both sites and so a file
        with both undefined reports both.  */
-    var btree_undef = h5policy_msg_addr_is_undef(btree_raw);
-    var heap_undef = h5policy_msg_addr_is_undef(heap_raw);
+    var btree_undef = is_undef_bytes(btree_raw);
+    var heap_undef = is_undef_bytes(heap_raw);
     if (heap_undef)
         h5policy_emit_error("H5_CORRUPT_SYMBOL_TABLE_ADDRESS_UNDEFINED",
                             "corrupt", payload_off, object,

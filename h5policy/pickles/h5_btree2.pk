@@ -93,47 +93,100 @@ fun h5policy_chunkindex_metadata_would_exceed = (H5WalkContext ctx,
     return ctx.metadata_seen > limit - bytes;
 }
 
-/* Verify a chunk-index structure whose checksum is the final four bytes of its
+/* Fractal heap blocks can be reached by both dense-link and dense-attribute
+   paths.  Remember which block checksums have already been verified so shared
+   references do not multiply checksum work in forensic walks.  Lives here, with
+   the shared checksum core that consults it, because h5_dense_links.pk loads
+   after this file.  */
+var h5policy_dense_checksummed_blocks = uint<64>[]();
+
+fun h5policy_dense_mark_checksummed = (uint<64> addr) int:
+{
+    if (h5policy_seen_u64(h5policy_dense_checksummed_blocks, addr))
+        return 0;
+    h5policy_dense_checksummed_blocks += [addr];
+    return 1;
+}
+
+/* Result of h5policy_verify_trailing_checksum: the block is unusable (a finding
+   was reported), its checksum matched or was already verified, or the checksum
+   mismatched (a finding was reported).  */
+var H5POLICY_CHECKSUM_UNUSABLE = 0;
+var H5POLICY_CHECKSUM_OK = 1;
+var H5POLICY_CHECKSUM_MISMATCH = 2;
+
+/* Shared core for a structure whose checksum is the final four bytes of its
    used image.  A v2 B-tree node may reserve a larger fixed node_size; callers
-   pass only the used prefix through the checksum field, matching libhdf5. */
-fun h5policy_chunkindex_verify_trailing_checksum = (int ios, H5PolicyProfile profile,
-                                                     uint<64> addr, uint<64> total_size,
-                                                     uint<64> file_size, string object,
-                                                     string what) int:
+   pass only the used prefix through the checksum field, matching libhdf5.
+
+   The chunk-index family and the dense-storage family have always differed in
+   three ways, and each is part of a reported contract (finding code, evidence
+   payload), so `dense` selects the whole set rather than three flags that
+   could drift apart:
+     dense == 0: a too-small block is H5_CORRUPT_BAD_CHECKSUM, a mismatch
+                 carries lookup3 evidence, every visit re-hashes the block.
+     dense != 0: a too-small block is H5_CORRUPT_LENGTH_OVERFLOW, a mismatch
+                 carries no evidence, and a block already verified in this
+                 analysis (fractal heap blocks shared by several walkers) is
+                 not re-hashed.  The mark is taken after the range check, so a
+                 block outside the file is reported on every visit.  */
+fun h5policy_verify_trailing_checksum = (int ios, H5PolicyProfile profile,
+                                         uint<64> addr, uint<64> total_size,
+                                         uint<64> file_size, string object,
+                                         string what, int dense) int:
 {
     if (total_size < 4UL)
         {
-            h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM", "corrupt",
-                                addr#B, object, what + " checksum field outside block");
-            return 0;
+            h5policy_emit_error(dense ? "H5_CORRUPT_LENGTH_OVERFLOW"
+                                      : "H5_CORRUPT_BAD_CHECKSUM",
+                                "corrupt", addr#B, object,
+                                what + " checksum field outside block");
+            return H5POLICY_CHECKSUM_UNUSABLE;
         }
     if (!h5policy_checked_addr_range(addr, total_size, file_size,
                                      what + " outside file",
                                      addr#B, object))
-        return 0;
+        return H5POLICY_CHECKSUM_UNUSABLE;
+    if (dense && !h5policy_dense_mark_checksummed(addr))
+        return H5POLICY_CHECKSUM_OK;
 
     var body_size = total_size - 4UL;
     var body = h5policy_msg_bytes(ios, profile, addr#B, body_size);
     var stored = lookup3_u32_le(h5policy_msg_bytes(ios, profile,
                                                    addr#B + body_size#B, 4UL));
     var calculated = lookup3_hashlittle(body, 0);
-    if (calculated != stored)
-        {
-            h5policy_emit_error_ev(
-                "H5_CORRUPT_BAD_CHECKSUM", "corrupt", addr#B, object,
-                what + " checksum mismatch",
-                H5Evidence {
-                    field = "metadata.lookup3_checksum",
-                    actual = stored as uint<64>,
-                    expected = calculated as uint<64>,
-                    comparison = "equal",
-                    has_loc1 = 1, loc1_role = "actual",
-                    loc1 = (addr + body_size)#B, loc1_len = 4UL,
-                    source_offsets = [addr], source_lengths = [body_size],
-                });
-            return 0;
-        }
-    return 1;
+    if (calculated == stored)
+        return H5POLICY_CHECKSUM_OK;
+
+    if (dense)
+        h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM", "corrupt",
+                            addr#B, object, what + " checksum mismatch");
+    else
+        h5policy_emit_error_ev(
+            "H5_CORRUPT_BAD_CHECKSUM", "corrupt", addr#B, object,
+            what + " checksum mismatch",
+            H5Evidence {
+                field = "metadata.lookup3_checksum",
+                actual = stored as uint<64>,
+                expected = calculated as uint<64>,
+                comparison = "equal",
+                has_loc1 = 1, loc1_role = "actual",
+                loc1 = (addr + body_size)#B, loc1_len = 4UL,
+                source_offsets = [addr], source_lengths = [body_size],
+            });
+    return H5POLICY_CHECKSUM_MISMATCH;
+}
+
+/* Chunk-index (and SOHM, FSM) flavour: any failure, including a mismatch,
+   returns 0 so the caller stops descending.  */
+fun h5policy_chunkindex_verify_trailing_checksum = (int ios, H5PolicyProfile profile,
+                                                     uint<64> addr, uint<64> total_size,
+                                                     uint<64> file_size, string object,
+                                                     string what) int:
+{
+    return h5policy_verify_trailing_checksum(ios, profile, addr, total_size,
+                                             file_size, object, what, 0)
+           == H5POLICY_CHECKSUM_OK;
 }
 
 /* Number of bytes used for the records-in-child counter in every v2 B-tree
@@ -436,7 +489,7 @@ fun h5policy_walk_v2_btree_node = (
                                             ptr_addr#B + (o + nrec_bytes)#B,
                                             object, spec.subtree_count_message);
                 }
-            if (h5policy_msg_addr_is_undef(child_raw))
+            if (is_undef_bytes(child_raw))
                 {
                     h5policy_emit_error(spec.child_undef_code, "corrupt",
                                         ptr_addr#B, object, spec.child_undef_message);

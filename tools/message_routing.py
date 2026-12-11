@@ -63,16 +63,25 @@ COMPOSING_HELPERS = {
         "H5_CORRUPT_OFFSET_OUT_OF_FILE": [""],
         "H5_CORRUPT_LENGTH_OVERFLOW": [""],
     }),
-    # h5_btree2.pk / h5_dense_links.pk trailing-checksum verifiers.
+    # h5_btree2.pk: the shared trailing-checksum core.  Its code and message
+    # are composed from parameters, so only its two thin wrappers below (whose
+    # call sites are expanded) describe what it can emit.
+    "h5policy_verify_trailing_checksum": (6, {}),
+    # h5_btree2.pk / h5_dense_links.pk trailing-checksum wrappers.
+    # Both reach h5policy_checked_addr_range(..., what + " outside file"),
+    # which emits that message under two codes.  They differ in the code for a
+    # too-small block: chunk-index BAD_CHECKSUM, dense LENGTH_OVERFLOW.
     "h5policy_chunkindex_verify_trailing_checksum": (6, {
         "H5_CORRUPT_OFFSET_OUT_OF_FILE": [" outside file"],
+        "H5_CORRUPT_LENGTH_OVERFLOW": [" outside file"],
         "H5_CORRUPT_BAD_CHECKSUM": [" checksum field outside block",
                                     " checksum mismatch"],
     }),
     "h5policy_dense_verify_trailing_checksum": (6, {
         "H5_CORRUPT_OFFSET_OUT_OF_FILE": [" outside file"],
-        "H5_CORRUPT_BAD_CHECKSUM": [" checksum field outside block",
-                                    " checksum mismatch"],
+        "H5_CORRUPT_LENGTH_OVERFLOW": [" checksum field outside block",
+                                       " outside file"],
+        "H5_CORRUPT_BAD_CHECKSUM": [" checksum mismatch"],
     }),
     # h5_btree2.pk: the shared geometry check names its B-tree's role. The role
     # is parameter 5 (node_size, record_size, file_size, loc, object, role).
