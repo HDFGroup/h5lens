@@ -1043,19 +1043,29 @@ fun h5explain_explain_v2_btree_hdr = void:
     printf("  node_size=%v, record_size=%v\n", hdr.node_size, hdr.record_size);
     printf("  depth=%v (%s)\n", hdr.depth,
            hdr.depth == 0UH ? "root is a leaf" : "root is internal");
-    printf("  root_addr=%v\n", bytes_to_off(hdr.root_addr_raw));
+    var root_state = bt2_root_state(hdr.root_addr_raw, hdr.num_root_records);
+    if (is_undef_bytes(hdr.root_addr_raw))
+        printf("  root_addr=HADDR_UNDEF\n");
+    else
+        printf("  root_addr=%v\n", bytes_to_off(hdr.root_addr_raw));
     printf("  root_records=%v\n", hdr.num_root_records);
     printf("  total_records=%u64d\n", bytes_to_u64_le(hdr.total_nrec_raw));
     printf("  checksum=%v\n", hdr.chksum);
+    if (root_state == 1)
+        printf("  Empty tree: no root node is allocated.\n");
+    else if (root_state < 0)
+        printf("  Warning: inconsistent root header (root_addr and root_records disagree).\n");
 
     printf("\nWhy it matters:\n");
     printf("  V2 B-trees index dense links/attributes and several chunk-index\n");
     printf("  layouts. The record type tells you what each record means.\n\n");
 
     printf("Next:\n");
-    printf("  traverse                   recursively print the tree\n");
-    printf("  go (%v, \"v2 btree root\") inspect the root node directly\n",
-           bytes_to_off(hdr.root_addr_raw));
+    if (root_state >= 0)
+        printf("  traverse                   recursively print the tree\n");
+    if (root_state == 0)
+        printf("  go (%v, \"v2 btree root\") inspect the root node directly\n",
+               bytes_to_off(hdr.root_addr_raw));
     printf("  cur                        inspect the header struct\n");
 }
 
@@ -2329,6 +2339,7 @@ fun h5explain_links_in_dense_btree = (offset<uint<64>,B> bt2_addr,
     set_bt2_nrec_subtree_size_from_hdr(hdr.node_size, hdr.record_size, hdr.depth);
     set_bt2_nrec(hdr.num_root_records);
 
+    if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records)) return 0UL;
     return h5explain_dense_links_in_v2_node(bytes_to_off(hdr.root_addr_raw),
                                             hdr.depth, hdr.num_root_records,
                                             hdr.record_type, fheap_addr,

@@ -154,6 +154,12 @@ The suite is also wired into CTest (top-level `CMakeLists.txt`), so
 `ctest -R h5policy_regression` runs it from a CMake build. The test is skipped
 if `poke` or `python3` + `h5py` are unavailable.
 
+The `h5policy_messages_regression` test runs `unit_messages.pk` directly with
+GNU poke. That file is synthetic and in-memory, so it needs only `poke` (not
+`h5py` or the generated corpus) and is registered independently of
+`h5policy_regression`; a CI run that excludes `h5policy_regression` still
+exercises it.
+
 The smaller `cache_image_docs_regression` CTest test runs the cache-image
 documentation contract directly. It is also part of the top-level
 `docs-check` target, so a profile, decision, analysis-state, or documentation

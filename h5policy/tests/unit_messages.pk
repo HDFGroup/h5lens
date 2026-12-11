@@ -336,6 +336,50 @@ run_drvinfo_blob([0UB] + DRV_OTHER + [1UB, 0UB] + [0UB]);
 expect_message("drvinfo_unknown_driver_has_no_minimum",
                !message_has_code("H5_CORRUPT_DRVINFO_BODY_TOO_SHORT"));
 
+/* Child-counter width REGRESSION.  node_size 3850 with record_size 15 gives a
+   leaf capacity of 256 records, so the "records in child" counter is two bytes,
+   but an internal node holds only 159.  libhdf5 sizes the counter from the LEAF
+   capacity; a walker that sizes it from the internal capacity reads one byte,
+   misplaces every child pointer after the first, and rejects this valid
+   depth-1 creation-order tree.  Records carry huge heap IDs registered below,
+   so no fractal heap is needed.  Each node ends in a lookup3 checksum.  */
+fun write_bytes_at = (int ios, uint<64> off, byte[] blob) void:
+{
+    byte[blob'length] @ ios : off#B = blob;
+}
+
+var corder_ios = open("*unit-corder-width*");
+byte[4096] @ corder_ios : 0#B = byte[4096]();
+write_bytes_at(corder_ios, 0UL, [0x42UB, 0x54UB, 0x48UB, 0x44UB, 0x00UB, 0x06UB, 0x0aUB, 0x0fUB, 0x00UB, 0x00UB, 0x0fUB, 0x00UB, 0x01UB, 0x00UB, 0x64UB, 0x28UB, 0x40UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x01UB, 0x00UB, 0x03UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x8fUB, 0x75UB, 0x39UB, 0x6aUB]);
+write_bytes_at(corder_ios, 64UL, [0x42UB, 0x54UB, 0x49UB, 0x4eUB, 0x00UB, 0x06UB, 0x02UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x10UB, 0x02UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x80UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x01UB, 0x00UB, 0xc0UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x01UB, 0x00UB, 0xa1UB, 0xa3UB, 0x01UB, 0x19UB]);
+write_bytes_at(corder_ios, 128UL, [0x42UB, 0x54UB, 0x4cUB, 0x46UB, 0x00UB, 0x06UB, 0x01UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x10UB, 0x01UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x7fUB, 0x3fUB, 0x50UB, 0xfbUB]);
+write_bytes_at(corder_ios, 192UL, [0x42UB, 0x54UB, 0x4cUB, 0x46UB, 0x00UB, 0x06UB, 0x03UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x10UB, 0x03UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x00UB, 0x9fUB, 0x63UB, 0x41UB, 0x67UB]);
+
+set_global_sizeof_offsets(8UB);
+set_global_sizeof_lengths(8UB);
+h5policy_reset_findings;
+h5policy_visited_btrees = uint<64>[]();
+h5policy_dense_checksummed_blocks = uint<64>[]();
+h5policy_reset_dense_name_index;
+h5policy_frhp_huge_reset;
+h5policy_frhp_huge_owner = 1UL;
+h5policy_frhp_huge_width = 1UL;
+var corder_id = 1UL;
+while (corder_id <= 3UL)
+    {
+        h5policy_frhp_huge_record(1UL, corder_id, 2048UL + corder_id * 16UL, 8UL);
+        h5policy_record_dense_name_heap_id(0x8000000000000000UL | corder_id, 0UL,
+                                           corder_id, 0#B, "/corder");
+        corder_id = corder_id + 1UL;
+    }
+h5policy_walk_dense_corder_btree(corder_ios, H5_UNTRUSTED_STRICT, 0UL, 6UL, 3UL,
+                                 0UL, 0UL, 0UL, 0UL, 0UL, 2UL, 0UB, 2UL,
+                                 4096UL, 0#B, "/corder");
+expect_message("corder_btree_leaf_wide_counter_has_no_findings",
+               h5policy_finding_codes'length == 0UL);
+h5policy_frhp_huge_reset;
+close(corder_ios);
+
 if (message_failures != 0)
     {
         printf("UNIT MESSAGES: %i32d failure(s)\n", message_failures);

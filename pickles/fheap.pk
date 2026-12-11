@@ -708,6 +708,12 @@ fun frhp_find_huge_bt2_node = (uint<64> node_addr, uint<16> depth, uint<16> nrec
     }
 
     var inode = bt2_internal @ (node_addr#B);
+    /* Internal records are real heap entries, not copies of leaf keys. */
+    for (r in inode.records) {
+        var rec = bt2_rec_type1 @ (r'offset as offset<uint<64>,B>);
+        if (bytes_to_u64_le(rec.huge_obj_id_raw) == wanted_id)
+            return hdf5_addr_to_file_u64(bytes_to_u64_le(rec.huge_obj_addr_raw));
+    }
     var child_depth = depth - 1UH;
     var i = 0UL;
     while (i < (nrec as uint<64>) + 1UL) {
@@ -721,6 +727,8 @@ fun frhp_find_huge_bt2_node = (uint<64> node_addr, uint<16> depth, uint<16> nrec
             child_nrec = bytes_to_u64_le(inode.children.dn[i].nrec_in_child_raw) as uint<16>;
         }
         var found = frhp_find_huge_bt2_node(child_addr, child_depth, child_nrec, wanted_id);
+        set_bt2_depth(depth);
+        set_bt2_nrec(nrec);
         if (found != FRHP_ADDR_UNRESOLVED)
             return found;
         i = i + 1UL;
@@ -738,6 +746,8 @@ fun frhp_find_huge_object = (uint<64> btree_addr, uint<64> wanted_id) uint<64>:
     }
     set_bt2_nrec_size_from_hdr(hdr.node_size, hdr.record_size);
     set_bt2_nrec_subtree_size_from_hdr(hdr.node_size, hdr.record_size, hdr.depth);
+    if (bt2_root_is_empty(hdr.root_addr_raw, hdr.num_root_records))
+        return FRHP_ADDR_UNRESOLVED;
     return frhp_find_huge_bt2_node(hdf5_addr_to_file_u64(bytes_to_u64_le(hdr.root_addr_raw)), hdr.depth,
                                    hdr.num_root_records, wanted_id);
 };
