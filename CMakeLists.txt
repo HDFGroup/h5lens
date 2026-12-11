@@ -458,6 +458,18 @@ if(POKE_EXECUTABLE)
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
+    # Loads h5_policy as well as lheap.pk, so both pickle directories are on the
+    # load path.
+    add_test(
+        NAME pickle_lheap_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_lheap.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(pickle_lheap_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
     add_test(
         NAME pickle_stab_regression
         COMMAND "${POKE_EXECUTABLE}" --quiet -L

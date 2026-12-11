@@ -50,8 +50,9 @@
  *   [reserved         : 3]   <- must be 0
  *   [data_seg_size    : L]   <- total bytes allocated for the data segment
  *   [free_list_head   : L]   <- byte offset within the data segment of the
- *                               first free block; all-FF (UNDEF_LEN) or 1
- *                               (H5HL_FREE_NULL) when no free blocks exist
+ *                               first free block; 1 (H5HL_FREE_NULL) when no
+ *                               free blocks exist.  All-FF is NOT a sentinel:
+ *                               libhdf5 rejects it as an out-of-range offset.
  *   [data_seg_addr    : O]   <- file address of the data segment
  *   Total header size: 8 + 2*L + O bytes
  *
@@ -92,13 +93,68 @@ type lheap_hdr = struct {
  * ----------------------------------------------------------------------- */
 
 /* Return 1 if the free_list_head field indicates an empty free list.
- * HDF5 uses two sentinels: all-FF (UNDEF_LEN per spec) and 1
- * (H5HL_FREE_NULL, used when the list is empty but the segment is not
- * fully undefined).                                                      */
+ * libhdf5 has exactly one sentinel, H5HL_FREE_NULL (1); an all-FF value is
+ * an out-of-range offset that H5HL__hdr_deserialize refuses.  A value wider
+ * than 64 bits whose low byte is 1 is not the sentinel either, so the high
+ * bytes are checked before the low limb is compared.                     */
 fun lh_fl_is_empty = (byte[] raw) int:
 {
-    if (is_undef_bytes(raw)) return 1;
-    return bytes_to_u64_le(raw) == 1UL;
+    if (!hdf5_bytes_fit_u64(raw)) return 0;
+    return bytes_to_u64_le(raw) == H5_FORMAT_LHEAP_FREE_NULL;
+};
+
+/* Walk the free list the way H5HL__fl_deserialize does and return a short
+ * description of the first defect, or "" when the list is empty or sound.
+ * Every node must lie inside the data segment, have a nonzero next offset
+ * and a size that stays inside the segment.  The node count is bounded by
+ * how many nodes fit, so a cycle is reported instead of looping forever.
+ * Callers must not map a free block when this returns a nonempty string.  */
+fun lh_fl_problem = (byte[] head_raw, uint<64> dss,
+                     offset<uint<64>,B> dsa_off) string:
+{
+    if (lh_fl_is_empty(head_raw)) return "";
+    if (!hdf5_bytes_fit_u64(head_raw))
+        return "free-list head exceeds 64 bits";
+
+    var node = 2UL * (global_sizeof_lengths as uint<64>);
+    if (node == 0UL)
+        return "size of lengths is zero";
+    var max_nodes = dss / node + 1UL;
+    var cur = bytes_to_u64_le(head_raw);
+    var n = 0UL;
+    var seen_s = uint<64>[max_nodes]();
+    var seen_e = uint<64>[max_nodes]();
+    while (cur != H5_FORMAT_LHEAP_FREE_NULL) {
+        if (n >= max_nodes)
+            return "free list does not terminate";
+        if (cur >= dss || dss - cur < node)
+            return "free-block offset is outside the data segment";
+        var fb = lh_free_blk @ (dsa_off + cur#B);
+        if (!hdf5_bytes_fit_u64(fb.next_off_raw)
+            || !hdf5_bytes_fit_u64(fb.blk_size_raw))
+            return "free-block field exceeds 64 bits";
+        var nxt = bytes_to_u64_le(fb.next_off_raw);
+        var sz  = bytes_to_u64_le(fb.blk_size_raw);
+        if (nxt == 0UL)
+            return "free-block next offset is zero";
+        if (sz < node)
+            return "free block is smaller than its own header";
+        if (sz > dss - cur)
+            return "free block extends outside the data segment";
+        /* libhdf5 may prepend freed blocks, so the list need not be sorted;
+         * it must only not overlap itself.  */
+        var k = 0UL;
+        while (k < n) {
+            if (cur < seen_e[k] && cur + sz > seen_s[k])
+                return "free blocks overlap";
+            k = k + 1UL;
+        }
+        seen_s[n] = cur;
+        seen_e[n] = cur + sz;
+        cur = nxt;
+        n = n + 1UL;
+    }
+    return "";
 };
 
 /* Print the null-terminated string stored at byte offset STR_OFF within
@@ -111,6 +167,21 @@ fun lheap_str_at = (offset<uint<64>,B> data_addr, uint<64> str_off) void:
         printf("%c", b as char);
         addr = addr + 1#B;
         b = byte @ addr;
+    }
+};
+
+/* Print the string at byte offset STR_OFF of the data segment at DATA_ADDR,
+ * stopping at a null byte or at segment offset LIMIT, whichever comes first,
+ * so an unterminated string never reads past LIMIT.  */
+fun lheap_str_in_seg = (offset<uint<64>,B> data_addr, uint<64> str_off,
+                        uint<64> limit) void:
+{
+    var p = str_off;
+    while (p < limit) {
+        var b = byte @ (data_addr + p#B);
+        if (b == 0UB) break;
+        printf("%c", b as char);
+        p = p + 1UL;
     }
 };
 
@@ -135,7 +206,7 @@ fun print_local_heap = (offset<uint<64>,B> off) void:
     printf("  data_seg_size=%u64d\n", dss);
     printf("  free_list_head=");
     if (lh_fl_is_empty(h.free_list_head_raw))
-        printf("UNDEF (no free blocks)\n");
+        printf("%u64d (H5HL_FREE_NULL, no free blocks)\n", flh);
     else
         printf("%u64d\n", flh);
     printf("  data_seg_addr=%u64d\n", dsa);
@@ -145,11 +216,22 @@ fun print_local_heap = (offset<uint<64>,B> off) void:
     var data = byte[dss] @ dsa_off;
     printf("    raw=%v\n", data);
 
+    /* A head or link that libhdf5 would refuse (all-FF, out of range, a cycle)
+     * is reported and the free list is then treated as absent, so neither the
+     * traversal nor the string scan maps memory outside the segment.  */
+    var fl_problem = lh_fl_problem(h.free_list_head_raw, dss, dsa_off);
+    var fl_present = !lh_fl_is_empty(h.free_list_head_raw) && fl_problem == "";
+    if (fl_problem != "")
+        printf("    free_list INVALID: %s\n", fl_problem);
+
     /* --- free-list traversal ---
-     * HDF5 maintains the local-heap free list sorted by ascending offset,
-     * so we can traverse it once while printing and again during string scan.
-     */
-    if (!lh_fl_is_empty(h.free_list_head_raw)) {
+     * Blocks are collected into fb_s/fb_e (already validated by
+     * lh_fl_problem: in range, non-overlapping, size >= header) in list
+     * order, which need not be ascending.  */
+    var fb_s = uint<64>[dss / (2UL * (global_sizeof_lengths as uint<64>)) + 1UL]();
+    var fb_e = uint<64>[dss / (2UL * (global_sizeof_lengths as uint<64>)) + 1UL]();
+    var fb_n = 0UL;
+    if (fl_present) {
         printf("    free_list {\n");
         var fl_cur = flh;
         var fl_idx = 0UL;
@@ -160,12 +242,15 @@ fun print_local_heap = (offset<uint<64>,B> off) void:
             var fl_bsz  = bytes_to_u64_le(fl_fb.blk_size_raw);
             printf("      free_blk[%u64d]: offset=%u64d  size=%u64d  next=",
                    fl_idx, fl_cur, fl_bsz);
-            if (fl_next == 1UL)
+            if (fl_next == H5_FORMAT_LHEAP_FREE_NULL)
                 printf("(end)\n");
             else
                 printf("%u64d\n", fl_next);
+            fb_s[fb_n] = fl_cur;
+            fb_e[fb_n] = fl_cur + fl_bsz;
+            fb_n = fb_n + 1UL;
             fl_idx = fl_idx + 1UL;
-            if (fl_next == 1UL) fl_done = 1;
+            if (fl_next == H5_FORMAT_LHEAP_FREE_NULL) fl_done = 1;
             else fl_cur = fl_next;
         }
         printf("    }\n");
@@ -173,52 +258,43 @@ fun print_local_heap = (offset<uint<64>,B> off) void:
 
     /* --- string table: scan used regions only, skipping free blocks ---
      *
-     * The free list is sorted by ascending data-segment offset, so we keep
-     * a single "next free block" cursor (sc_fb_start / sc_fb_end / sc_fb_next)
-     * and advance it as the scan position moves forward.
-     *
-     * sc_fb_start == dss means "no more free blocks ahead".
-     */
-    var sc_fb_start = dss;
-    var sc_fb_end   = dss;
-    var sc_fb_next  = 1UL;
-
-    if (!lh_fl_is_empty(h.free_list_head_raw)) {
-        var sc_first = lh_free_blk @ (dsa_off + flh#B);
-        sc_fb_start = flh;
-        sc_fb_end   = flh + bytes_to_u64_le(sc_first.blk_size_raw);
-        sc_fb_next  = bytes_to_u64_le(sc_first.next_off_raw);
-    }
-
-    printf("    string_table {\n");
-    var pos = 0UL;
-    var str_idx = 0UL;
-    while (pos < dss) {
-        if (pos >= sc_fb_start) {
-            /* pos has entered a free block region; jump past it */
-            pos = sc_fb_end;
-            if (sc_fb_next != 1UL) {
-                var sc_nfb  = lh_free_blk @ (dsa_off + sc_fb_next#B);
-                sc_fb_start = sc_fb_next;
-                sc_fb_end   = sc_fb_next + bytes_to_u64_le(sc_nfb.blk_size_raw);
-                sc_fb_next  = bytes_to_u64_le(sc_nfb.next_off_raw);
-            } else {
-                sc_fb_start = dss;
-                sc_fb_end   = dss;
+     * Free blocks may be in any order, so at each position we look for a
+     * block covering it (then jump to its end, which is > pos) and for the
+     * nearest free block start above it (a string never runs into it).  A
+     * string is also never read past the segment end.  Without a trusted
+     * free list the free regions are unknown, so the scan is skipped.  */
+    if (fl_problem != "") {
+        printf("    string_table { (skipped: free regions unknown) }\n");
+    } else {
+        printf("    string_table {\n");
+        var pos = 0UL;
+        var str_idx = 0UL;
+        while (pos < dss) {
+            var limit = dss;
+            var jump = 0UL;
+            var i = 0UL;
+            while (i < fb_n) {
+                if (fb_s[i] <= pos && pos < fb_e[i])
+                    jump = fb_e[i];
+                else if (fb_s[i] > pos && fb_s[i] < limit)
+                    limit = fb_s[i];
+                i = i + 1UL;
             }
-        } else if (data[pos] == 0UB) {
-            pos = pos + 1UL;
-        } else {
-            printf("      [%u64d] offset=%u64d  \"", str_idx, pos);
-            lheap_str_at(dsa_off, pos);
-            printf("\"\n");
-            str_idx = str_idx + 1UL;
-            while (pos < dss && data[pos] != 0UB)
+            if (jump > pos)
+                pos = jump;
+            else if (data[pos] == 0UB)
                 pos = pos + 1UL;
-            pos = pos + 1UL;
+            else {
+                printf("      [%u64d] offset=%u64d  \"", str_idx, pos);
+                lheap_str_in_seg(dsa_off, pos, limit);
+                printf("\"\n");
+                str_idx = str_idx + 1UL;
+                while (pos < limit && data[pos] != 0UB)
+                    pos = pos + 1UL;
+            }
         }
+        printf("    }\n");
     }
-    printf("    }\n");
 
     printf("  }\n");
     printf("}\n");

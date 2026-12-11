@@ -61,6 +61,13 @@ var H5_FORMAT_GCOL_SIGNATURE = [0x47UB, 0x43UB, 0x4fUB, 0x4cUB]; /* GCOL */
    parsed.  */
 var H5_FORMAT_GCOL_MIN_COLLECTION_SIZE = 4096UL;
 
+/* H5HL_FREE_NULL (H5HLpkg.h): the only value libhdf5 accepts as the end of a
+   local-heap free list, both in the header's free-list head and in a free
+   block's next-offset field.  An all-ones value is NOT a terminator: the
+   header check in H5HL__hdr_deserialize and the walk in H5HL__fl_deserialize
+   treat it as an out-of-range offset and refuse the heap.  */
+var H5_FORMAT_LHEAP_FREE_NULL = 1UL;
+
 /* Datatype classes, for the few call sites that must branch on the class after
    the datatype has been validated rather than while decoding it.  H5T_class_t
    values; only the ones named here are referenced by name.  */
