@@ -17,6 +17,7 @@
  */
 
 load "ohdr_msgs.pk";
+load "h5_selection.pk";
 
 /*
  * Covers:
@@ -67,12 +68,11 @@ load "ohdr_msgs.pk";
  *     [ndims:4]
  *     If REGULAR (flags & 0x01):
  *       For each dim: start, stride, count, block (uint64 each)
- *       length = 4 + ndims*32
+ *       Total = 17 + ndims*32 bytes
  *     Else (block-list):
- *       [nblocks:4]
+ *       [nblocks:8]
  *       For each block: start[0..ndims-1], end[0..ndims-1] (uint64 each)
- *       length = 4 + 4 + nblocks*ndims*2*8
- *     Total = 13 + length bytes
+ *     Total = 25 + nblocks*ndims*2*8 bytes (libhdf5 ignores the length dword)
  *
  *   HYPERSLABS version 3 (enc_size-based, may be regular):
  *     [sel_type:4][version:4][flags:1][enc_size:1][ndims:4]
@@ -133,72 +133,21 @@ load "ohdr_msgs.pk";
  *   /simple_point_latest data at 2556:  (poke) print_dspace_enc(2556#B)
  */
 
-/* ----------------------------------------------------------------------- *
- * Constants
- * ----------------------------------------------------------------------- */
-
-/* H5S selection type codes                                                  */
-var H5S_SEL_NONE       = 0UL;
-var H5S_SEL_POINTS     = 1UL;
-var H5S_SEL_HYPERSLABS = 2UL;
-var H5S_SEL_ALL        = 3UL;
-
-/* H5S hyperslab flags                                                       */
-var H5S_HYPER_REGULAR = 0x01UB;
+/* H5S_SEL_* and H5S_HYPER_REGULAR live in h5_format_constants.pk. */
 
 /* ----------------------------------------------------------------------- *
  * dspace_enc_sel_size -- number of bytes consumed by one serialized H5S
  * selection beginning at data[off].  Returns 0 for an unrecognised
- * type/version.
+ * type/version, an invalid header field, a truncated header, or an
+ * overflowing size.  The sizing rules live in h5_selection.pk, shared with
+ * h5policy.  Only header bytes are bounds-checked: the result can exceed
+ * data'length when DATA is a 24-byte probe, so callers must bound it against
+ * the real container before mapping that many bytes.
  * ----------------------------------------------------------------------- */
 
 fun dspace_enc_sel_size = (byte[] data, uint<64> off) uint<64>:
 {
-    var sel_type = bytes_to_u64_le_at(data, off,        4UL);
-    var version  = bytes_to_u64_le_at(data, off + 4UL,  4UL);
-
-    if (sel_type == H5S_SEL_NONE || sel_type == H5S_SEL_ALL)
-        return 16UL;
-
-    if (sel_type == H5S_SEL_HYPERSLABS) {
-        if (version == 1UL) {
-            /* [type:4][ver:4][pad:4][length:4] ... length bytes ... */
-            var length = bytes_to_u64_le_at(data, off + 12UL, 4UL);
-            return 16UL + length;
-        }
-        if (version == 2UL) {
-            /* [type:4][ver:4][flags:1][length:4] ... length bytes ... */
-            var length = bytes_to_u64_le_at(data, off + 9UL, 4UL);
-            return 13UL + length;
-        }
-        if (version == 3UL) {
-            /* [type:4][ver:4][flags:1][enc_size:1][ndims:4] no length field */
-            var flags    = data[off + 8UL];
-            var enc_size = data[off + 9UL] as uint<64>;
-            var ndims    = bytes_to_u64_le_at(data, off + 10UL, 4UL);
-            if (flags & H5S_HYPER_REGULAR)
-                return 14UL + 4UL * ndims * enc_size;
-            var nblocks = bytes_to_u64_le_at(data, off + 14UL, enc_size);
-            return 14UL + enc_size + 2UL * ndims * enc_size * nblocks;
-        }
-    }
-
-    if (sel_type == H5S_SEL_POINTS) {
-        if (version == 1UL) {
-            /* [type:4][ver:4][pad:4][length:4] ... length bytes ... */
-            var length = bytes_to_u64_le_at(data, off + 12UL, 4UL);
-            return 16UL + length;
-        }
-        if (version == 2UL) {
-            /* [type:4][ver:4][enc_size:1][ndims:4][npoints:enc_size]... */
-            var enc_size = data[off + 8UL] as uint<64>;
-            var ndims    = bytes_to_u64_le_at(data, off + 9UL,  4UL);
-            var npoints  = bytes_to_u64_le_at(data, off + 13UL, enc_size);
-            return 13UL + enc_size + ndims * enc_size * npoints;
-        }
-    }
-
-    return 0UL;
+    return h5_sel_encoded_size(data, off);
 }
 
 /* ----------------------------------------------------------------------- *
@@ -253,9 +202,9 @@ fun ds_enc_print_sel_hyper_v2 = (byte[] data, uint<64> off) void:
             coff = coff + 32UL;
         }
     } else {
-        var nblocks = bytes_to_u64_le_at(data, off + 17UL, 4UL);
+        var nblocks = bytes_to_u64_le_at(data, off + 17UL, 8UL);
         printf("        nblocks=%u64d\n", nblocks);
-        var boff = off + 21UL;
+        var boff = off + 25UL;
         for (var b = 0UL; b < nblocks; b = b + 1UL) {
             printf("        block[%u64d] start=[", b);
             for (var d = 0UL; d < ndims; d = d + 1UL) {
@@ -404,29 +353,26 @@ fun dspace_enc_print_sel = (byte[] data, uint<64> off, string sel_label) void:
 
 /* ----------------------------------------------------------------------- *
  * dspace_sel_size -- byte count of the selection that begins at
- * abs_off + 7 + extent_sz.
+ * abs_off + 7 + extent_sz, or 0 when it is invalid or does not fit in the IOS.
  *
- * Delegates to dspace_enc_sel_size() using the minimum safe probe window:
- *   - NONE / ALL: always 16 bytes; only the 8-byte type+version header is
- *     read so we never over-read when the selection sits at end-of-file.
- *   - All other types: a 24-byte probe covers the length/enc_size/ndims
- *     fields that dspace_enc_sel_size() needs for every version variant.
+ * The probe is min(bytes left in the IOS, 25).  A valid selection can be as
+ * short as 16 bytes (NONE/ALL) or 17 bytes (rank-1 points v2, enc_size 2), so
+ * the probe is never padded to a fixed width: mapping more bytes than remain
+ * would raise EC_eof.  25 covers the farthest header field any version needs
+ * (the 8-byte block count of an irregular hyperslab v2 ends at +25).
  * ----------------------------------------------------------------------- */
 fun dspace_sel_size = (offset<uint<64>,B> abs_off, uint<64> extent_sz) uint<64>:
 {
     var sel_start = abs_off + (7UL + extent_sz)#B;
-    var hdr8      = byte[8] @ sel_start;
-    var sel_type  = bytes_to_u64_le_at(hdr8, 0UL, 4UL);
-
-    /* NONE and ALL are exactly 16 bytes; dspace_enc_sel_size needs only bytes 0-3. */
-    if (sel_type == H5S_SEL_NONE || sel_type == H5S_SEL_ALL)
-        return dspace_enc_sel_size(hdr8, 0UL);
-
-    /* For HYPERSLABS and POINTS a 24-byte window is sufficient for all
-     * version variants (max needed: hyper-v3 irregular at offset 14+enc_size,
-     * enc_size <= 8, so 22 bytes; 24 >= 22). */
-    var probe = byte[24] @ sel_start;
-    return dspace_enc_sel_size(probe, 0UL);
+    var ios_end   = iosize(get_ios);
+    if (sel_start > ios_end)
+        return 0UL;
+    var avail = (ios_end - sel_start) /#B;
+    if (avail < 8UL)
+        return 0UL;
+    var probe_len = avail < 25UL ? avail : 25UL;
+    var sz = dspace_enc_sel_size(byte[probe_len] @ sel_start, 0UL);
+    return sz <= avail ? sz : 0UL;
 }
 
 /* ----------------------------------------------------------------------- *
@@ -474,6 +420,11 @@ fun print_dspace_enc = (offset<uint<64>,B> abs_off) void:
     ds.print_dspace_indent(1);
 
     printf("  Dataspace selection:\n");
+    if (sel_sz == 0UL)
+        {
+            printf("    [invalid selection]\n");
+            return;
+        }
     var sel = byte[sel_sz] @ (abs_off + sel_off#B);
     dspace_enc_print_sel(sel, 0UL, "selection");
 }

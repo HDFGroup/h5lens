@@ -97,6 +97,22 @@ var VDS_SOURCE_SAME_FILE   = 0x04UB;
  *   num_mappings_raw raw sizeof_lengths bytes encoding the mapping count
  * ----------------------------------------------------------------------- */
 
+/* Size of the selection at abs, bounded by the IOS: 0 if invalid or past EOF.
+   Probes min(remaining, 25) bytes, so a 16-byte NONE/ALL followed by the
+   4-byte checksum at EOF never raises EC_eof. */
+fun vds_sel_size_at = (offset<uint<64>,B> abs) uint<64>:
+{
+    var ios_end = iosize(get_ios);
+    if (abs > ios_end)
+        return 0UL;
+    var avail = (ios_end - abs) /#B;
+    if (avail < 8UL)
+        return 0UL;
+    var probe_len = avail < 25UL ? avail : 25UL;
+    var sz = dspace_enc_sel_size(byte[probe_len] @ abs, 0UL);
+    return sz <= avail ? sz : 0UL;
+}
+
 type vds_block = struct {
     byte                        version;
     byte[global_sizeof_lengths] num_mappings_raw;
@@ -152,14 +168,22 @@ type vds_block = struct {
             }
 
             /* Source selection */
-            var src_probe = byte[24] @ (boff + pos#B);
-            var src_sz    = dspace_enc_sel_size(src_probe, 0UL);
+            var src_sz = vds_sel_size_at(boff + pos#B);
+            if (src_sz == 0UL) {
+                printf("    [invalid selection]\n");
+                printf("  }\n");
+                return;
+            }
             dspace_enc_print_sel(byte[src_sz] @ (boff + pos#B), 0UL, "source_select");
             pos = pos + src_sz;
 
             /* Virtual selection */
-            var virt_probe = byte[24] @ (boff + pos#B);
-            var virt_sz    = dspace_enc_sel_size(virt_probe, 0UL);
+            var virt_sz = vds_sel_size_at(boff + pos#B);
+            if (virt_sz == 0UL) {
+                printf("    [invalid selection]\n");
+                printf("  }\n");
+                return;
+            }
             dspace_enc_print_sel(byte[virt_sz] @ (boff + pos#B), 0UL, "virtual_select");
             pos = pos + virt_sz;
 
