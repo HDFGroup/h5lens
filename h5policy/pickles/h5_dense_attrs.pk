@@ -336,7 +336,7 @@ fun h5policy_dense_attrs_node = (int ios, H5PolicyProfile profile, H5WalkContext
             var child_raw = h5policy_msg_bytes(ios, profile, ptr_off#B, o);
             var child_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(child_raw));
             var child_nrec = h5policy_msg_u64_at(ios, profile, ptr_off#B + o#B, nrec_bytes);
-            if (!h5policy_msg_addr_is_undef(child_raw))
+            if (!is_undef_bytes(child_raw))
                 {
                     if (child_addr >= file_size)
                         {
@@ -488,7 +488,7 @@ fun h5policy_walk_dense_attrs = (int ios, H5PolicyProfile profile, H5WalkContext
             h5policy_dense_handled = 1;
             return ctx;
         }
-    if (h5policy_msg_addr_is_undef(root_raw))
+    if (is_undef_bytes(root_raw))
         return ctx;
     if (1UL + off_size + len_size > 8UL)
         {
@@ -570,7 +570,7 @@ fun h5policy_walk_dense_attrs = (int ios, H5PolicyProfile profile, H5WalkContext
             h5policy_dense_handled = 1;
             return ctx;
         }
-    if (h5policy_msg_addr_is_undef(bt_root_raw))
+    if (is_undef_bytes(bt_root_raw))
         return ctx;
     if (record_size != 17UL)
         {
@@ -676,14 +676,14 @@ fun h5policy_validate_ainfo_payload = (int ios, H5PolicyProfile profile, H5WalkC
         {
             var corder_raw = h5policy_msg_bytes(ios, profile,
                                                 payload_off + cur#B, o);
-            corder_is_undef = h5policy_msg_addr_is_undef(corder_raw);
+            corder_is_undef = is_undef_bytes(corder_raw);
             if (!corder_is_undef)
                 corder_btree_addr = hdf5_addr_to_file_u64(
                     bytes_to_u64_le(corder_raw));
         }
 
-    var fheap_is_undef = h5policy_msg_addr_is_undef(fheap_raw);
-    var name_is_undef = h5policy_msg_addr_is_undef(btree_raw);
+    var fheap_is_undef = is_undef_bytes(fheap_raw);
+    var name_is_undef = is_undef_bytes(btree_raw);
     if (fheap_is_undef != name_is_undef)
         {
             h5policy_emit_error("H5_CORRUPT_ATTRIBUTE_INFO_ADDRESS_PAIR",

@@ -516,22 +516,24 @@ fun dtype_props_size_at = (off64 off) uint32:
 
 }
 
-var OH_MSG_FLAG_SHARED = 2UB;
+/* Aliases of the canonical constants in h5_format_constants.pk, kept for the
+   existing callers in this directory, h5explain and the emacs layer.  */
+var OH_MSG_FLAG_SHARED = H5O_MSG_FLAG_SHARED;
 
-var OH_SHARE_TYPE_UNSHARED  = 0UB;
-var OH_SHARE_TYPE_SOHM      = 1UB;
-var OH_SHARE_TYPE_COMMITTED = 2UB;
-var OH_SHARE_TYPE_HERE      = 3UB;
+var OH_SHARE_TYPE_UNSHARED  = H5O_SHARE_TYPE_UNSHARED;
+var OH_SHARE_TYPE_SOHM      = H5O_SHARE_TYPE_SOHM;
+var OH_SHARE_TYPE_COMMITTED = H5O_SHARE_TYPE_COMMITTED;
+var OH_SHARE_TYPE_HERE      = H5O_SHARE_TYPE_HERE;
 
 /* Object header continuation message ID -- declared here (rather than
    alongside DTYPE_ID/LAYOUT_ID below) because msg_payload_offset_in_ohdr()
    references it and Poke resolves top-level var bindings in file order. */
-var CONT_ID = 0x0010;
+var CONT_ID = H5O_CONT_ID as int;
 
 /* Driver info message ID -- like CONT_ID above, exposed for external
    callers (multi_vfd.pk's multi_discover()) that ask
    msg_payload_offset_in_ohdr() for this specific message type. */
-var DRVINFO_ID = 0x0014;
+var DRVINFO_ID = H5O_DRVINFO_ID as int;
 
 fun is_v2_ohdr_at = (off64 off) int:
 {
@@ -2478,40 +2480,40 @@ type oh_msg_mdci=
 /* The factory maps the message struct at the provided offset */
 fun message_factory = (uint<8> m_type, uint<16> m_size, offset<uint<64>,B> off) any:
 {
-    if (m_type == 0x00UB)  return oh_msg_nil @ off;            /* Nil message: 0x0000 */
-    if (m_type == 0x01UB)  return oh_msg_sdspace @ off;        /* Dataspace message: 0x0001 */
-    if (m_type == 0x02UB)  return oh_msg_linfo @ off;          /* Link info message: 0x0002 */
+    if (m_type == H5O_NULL_ID) return oh_msg_nil @ off; /* Nil message: 0x0000 */
+    if (m_type == H5O_SDSPACE_ID) return oh_msg_sdspace @ off; /* Dataspace message: 0x0001 */
+    if (m_type == H5O_LINFO_ID) return oh_msg_linfo @ off; /* Link info message: 0x0002 */
 
-    if (m_type == 0x03UB)  return oh_msg_dtype @ off;          /* Datatype message: 0x0003 */
+    if (m_type == H5O_DTYPE_ID) return oh_msg_dtype @ off; /* Datatype message: 0x0003 */
 
-    if (m_type == 0x04UB)  return oh_msg_old_fill @ off;       /* Fill value message (old): 0x0004 */
-    if (m_type == 0x05UB)  return oh_msg_fill @ off;           /* Fill value message: 0x0005 */
-    if (m_type == 0x06UB)  return oh_msg_link @ off;           /* Link message :  0x0006 */
+    if (m_type == H5O_FILL_ID) return oh_msg_old_fill @ off; /* Fill value message (old): 0x0004 */
+    if (m_type == H5O_FILL_NEW_ID) return oh_msg_fill @ off; /* Fill value message: 0x0005 */
+    if (m_type == H5O_LINK_ID) return oh_msg_link @ off; /* Link message :  0x0006 */
 
 
-    if (m_type == 0x07UB)  return oh_msg_external @ off;       /* External Data Files message :  0x0007 */
+    if (m_type == H5O_EFL_ID) return oh_msg_external @ off; /* External Data Files message :  0x0007 */
 
-    if (m_type == 0x08UB)  return oh_msg_layout @ off;         /* layout message :  0x0008 */
+    if (m_type == H5O_LAYOUT_ID) return oh_msg_layout @ off; /* layout message :  0x0008 */
 
     /* OH_BOGUS_VALID_ID 0x0009 "Bogus valid" Message.  */
 
-    if (m_type == 0x0aUB)  return oh_msg_ginfo @ off;          /* Group info message :  0x000a */
-    if (m_type == 0x0bUB)  return oh_msg_pline @ off;          /* Filter pipeline message :  0x000b */
+    if (m_type == H5O_GINFO_ID) return oh_msg_ginfo @ off; /* Group info message :  0x000a */
+    if (m_type == H5O_PLINE_ID) return oh_msg_pline @ off; /* Filter pipeline message :  0x000b */
 
-    if (m_type == 0x0cUB)  return oh_msg_attr @ off;           /* Attribute message : 0x000c */
+    if (m_type == H5O_ATTR_ID) return oh_msg_attr @ off; /* Attribute message : 0x000c */
 
-    if (m_type == 0x0dUB)  return oh_msg_name @ off;           /* Object name message :  0x000d */
-    if (m_type == 0x0eUB)  return oh_msg_old_mtime @ off;      /* Modification time message (old): 0x000e */
-    if (m_type == 0x0fUB)  return oh_msg_shmesg_table @ off;   /* Shared message "SOHM" table message: 0x000f */
-    if (m_type == 0x010UB) return oh_msg_cont @ off;           /* Object header continuation message: 0x0010 */
-    if (m_type == 0x011UB) return oh_msg_stab @ off;           /* Symbol table message: 0x0011 */
-    if (m_type == 0x012UB) return oh_msg_mtime @ off;          /* Modification time message: 0x0012 */
-    if (m_type == 0x013UB) return oh_msg_btreek @ off;         /* v1 B-tree 'K' value message: 0x0013 */
-    if (m_type == 0x014UB) return oh_msg_drvinfo @ off;        /* Driver info message: 0x0014 */
-    if (m_type == 0x015UB) return oh_msg_ainfo @ off;          /* Attribute info message: 0x0015  */
-    if (m_type == 0x016UB) return oh_msg_refcount @ off;       /* Reference count message: 0x0016 */
-    if (m_type == 0x017UB) return oh_msg_fsinfo @ off;         /* File space info message: 0x0017  */
-    if (m_type == 0x018UB) return oh_msg_mdci @ off;           /* Meta cache image message: 0x0018  */
+    if (m_type == H5O_NAME_ID) return oh_msg_name @ off; /* Object name message :  0x000d */
+    if (m_type == H5O_MTIME_ID) return oh_msg_old_mtime @ off; /* Modification time message (old): 0x000e */
+    if (m_type == H5O_SHMESG_ID) return oh_msg_shmesg_table @ off; /* Shared message "SOHM" table message: 0x000f */
+    if (m_type == H5O_CONT_ID) return oh_msg_cont @ off; /* Object header continuation message: 0x0010 */
+    if (m_type == H5O_STAB_ID) return oh_msg_stab @ off; /* Symbol table message: 0x0011 */
+    if (m_type == H5O_MTIME_NEW_ID) return oh_msg_mtime @ off; /* Modification time message: 0x0012 */
+    if (m_type == H5O_BTREEK_ID) return oh_msg_btreek @ off; /* v1 B-tree 'K' value message: 0x0013 */
+    if (m_type == H5O_DRVINFO_ID) return oh_msg_drvinfo @ off; /* Driver info message: 0x0014 */
+    if (m_type == H5O_AINFO_ID) return oh_msg_ainfo @ off; /* Attribute info message: 0x0015  */
+    if (m_type == H5O_REFCOUNT_ID) return oh_msg_refcount @ off; /* Reference count message: 0x0016 */
+    if (m_type == H5O_FSINFO_ID) return oh_msg_fsinfo @ off; /* File space info message: 0x0017  */
+    if (m_type == H5O_MDCI_MSG_ID) return oh_msg_mdci @ off; /* Meta cache image message: 0x0018  */
 
     /* Fallback for unknown types */
     return byte[m_size] @ off;
@@ -2558,9 +2560,9 @@ fun append_cont_chunk = (uint<64> sz, offset<uint<64>,B> off) void:
 }
 
 /* Datatype message ID */
-var DTYPE_ID = 0x003;
+var DTYPE_ID = H5O_DTYPE_ID as int;
 /* Data layout message ID */
-var LAYOUT_ID = 0x008;
+var LAYOUT_ID = H5O_LAYOUT_ID as int;
 
 /* Decode the messages in an object header chunk  */
 fun get_all_messages = (uint<8> version, int prefix_bytes, offset<uint<64>,B> chunk_off, uint<64> chunk_size) void:
