@@ -112,6 +112,12 @@ fun log2_pow2 = (uint<64> n) uint<64>:
     return bits;
 };
 
+/* 1 if n is a power of two (exactly one bit set), else 0; 0 is not one.  */
+fun is_power_of_two = (uint<64> n) int:
+{
+    return (n != 0UL && (n & (n - 1UL)) == 0UL) ? 1 : 0;
+};
+
 /* Return 1 if every byte of 'raw' is 0xFF, the all-FF sentinel HDF5 uses
  * for both undefined addresses (HADDR_UNDEF) and undefined lengths
  * (UNDEF_LEN).                                                          */

@@ -329,6 +329,16 @@ if(POKE_EXECUTABLE)
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
     add_test(
+        NAME pickle_array_geometry_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_array_geometry.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(pickle_array_geometry_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
+    add_test(
         NAME pickle_drv_info_regression
         COMMAND "${POKE_EXECUTABLE}" --quiet -L
                 "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_drv_info.pk"
