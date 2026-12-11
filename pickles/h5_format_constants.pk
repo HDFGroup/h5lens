@@ -25,6 +25,15 @@
 var H5S_MAX_RANK = 32UL;
 var H5O_LAYOUT_NDIMS = 33UL;
 
+/* Serialized H5S selection type codes (the first u32 of every serialized
+   selection) and the one hyperslab flag bit (H5S_SELECT_FLAG_BITS).  Shared by
+   dspace_enc.pk, ref_enc.pk, vds.pk, h5_selection.pk and h5policy.  */
+var H5S_SEL_NONE = 0UL;
+var H5S_SEL_POINTS = 1UL;
+var H5S_SEL_HYPERSLABS = 2UL;
+var H5S_SEL_ALL = 3UL;
+var H5S_HYPER_REGULAR = 0x01UB;
+
 /* File and object-header signatures.  */
 var H5_FORMAT_FILE_SIGNATURE
     = [0x89UB, 0x48UB, 0x44UB, 0x46UB, 0x0dUB, 0x0aUB, 0x1aUB, 0x0aUB];

@@ -1,0 +1,469 @@
+/* unit_dspace_enc.pk - serialized H5S selection sizing (issue #152).
+
+   dspace_enc_sel_size (pickles/dspace_enc.pk, via h5_selection.pk) and
+   h5policy_selection_size (h5policy/pickles/h5_vds.pk) must agree on how big
+   a serialized selection is.  */
+
+/* Copyright (C) 2026 The HDF Group. */
+
+load h5_policy;
+load dspace_enc;
+load ref_enc;
+load vds;
+
+var failures = 0;
+
+fun expect = (string name, int cond) void:
+{
+    if (cond)
+        printf("PASS %s\n", name);
+    else
+        {
+            printf("FAIL %s\n", name);
+            failures = failures + 1;
+        }
+}
+
+fun expect_size = (string name, byte[] buf, uint<64> want) void:
+{
+    var got = dspace_enc_sel_size(buf, 0UL);
+    if (got == want)
+        printf("PASS %s\n", name);
+    else
+        {
+            printf("FAIL %s: got %u64d want %u64d\n", name, got, want);
+            failures = failures + 1;
+        }
+}
+
+/* ---- buffer builders ---------------------------------------------------- */
+
+fun le = (uint<64> v, uint<64> n) uint<8>[]:
+{
+    var r = uint<8>[]();
+    var x = v;
+    for (var i = 0UL; i < n; i = i + 1UL)
+        {
+            r += [(x % 256UL) as uint<8>];
+            x = x / 256UL;
+        }
+    return r;
+}
+
+fun zeros = (uint<64> n) uint<8>[]:
+{
+    var r = uint<8>[]();
+    for (var i = 0UL; i < n; i = i + 1UL)
+        r += [0UB];
+    return r;
+}
+
+/* NONE (0) or ALL (3): type, version, two pad dwords.  */
+fun mk_simple = (uint<64> sel_type, uint<64> ver) uint<8>[]:
+{
+    return le(sel_type, 4UL) + le(ver, 4UL) + zeros(8UL);
+}
+
+/* Version-1 POINTS (type 1) / HYPERSLABS (type 2).  BOGUS fills the skipped
+   dword at +12, which libhdf5 never reads.  PAYLOAD is the byte count that
+   follows the 24-byte header.  */
+fun mk_v1 = (uint<64> sel_type, uint<64> rank, uint<64> count,
+             uint<64> bogus, uint<64> payload) uint<8>[]:
+{
+    return le(sel_type, 4UL) + le(1UL, 4UL) + zeros(4UL) + le(bogus, 4UL)
+           + le(rank, 4UL) + le(count, 4UL) + zeros(payload);
+}
+
+fun mk_hyper_v2 = (uint<64> flags, uint<64> rank, uint<64> bogus,
+                   uint<64> nblocks) uint<8>[]:
+{
+    var head = le(2UL, 4UL) + le(2UL, 4UL) + le(flags, 1UL) + le(bogus, 4UL)
+               + le(rank, 4UL);
+    if ((flags & 1UL) != 0UL)
+        return head + zeros(32UL * rank);
+    return head + le(nblocks, 8UL) + zeros(16UL * rank * nblocks);
+}
+
+fun mk_hyper_v3 = (uint<64> flags, uint<64> enc, uint<64> rank,
+                   uint<64> nblocks) uint<8>[]:
+{
+    var head = le(2UL, 4UL) + le(3UL, 4UL) + le(flags, 1UL) + le(enc, 1UL)
+               + le(rank, 4UL);
+    if ((flags & 1UL) != 0UL)
+        return head + zeros(4UL * enc * rank);
+    return head + le(nblocks, enc) + zeros(2UL * enc * rank * nblocks);
+}
+
+fun mk_points_v2 = (uint<64> enc, uint<64> rank,
+                    uint<64> npoints) uint<8>[]:
+{
+    return le(1UL, 4UL) + le(2UL, 4UL) + le(enc, 1UL) + le(rank, 4UL)
+           + le(npoints, enc) + zeros(enc * rank * npoints);
+}
+
+/* Header-only buffers: a declared count with no payload behind it.  Exercises
+   arithmetic overflow without needing an absurd allocation.  */
+fun mk_hyper_v2_hdr = (uint<64> nblocks, uint<64> rank) uint<8>[]:
+{
+    return le(2UL, 4UL) + le(2UL, 4UL) + le(0UL, 1UL) + le(0UL, 4UL)
+           + le(rank, 4UL) + le(nblocks, 8UL);
+}
+
+fun mk_hyper_v3_hdr = (uint<64> enc, uint<64> rank,
+                       uint<64> nblocks) uint<8>[]:
+{
+    return le(2UL, 4UL) + le(3UL, 4UL) + le(0UL, 1UL) + le(enc, 1UL)
+           + le(rank, 4UL) + le(nblocks, enc);
+}
+
+fun mk_points_v2_hdr = (uint<64> enc, uint<64> rank,
+                        uint<64> npoints) uint<8>[]:
+{
+    return le(1UL, 4UL) + le(2UL, 4UL) + le(enc, 1UL) + le(rank, 4UL)
+           + le(npoints, enc);
+}
+
+/* ---- NONE / ALL --------------------------------------------------------- */
+
+expect_size("none_v1", mk_simple(0UL, 1UL), 16UL);
+expect_size("all_v1", mk_simple(3UL, 1UL), 16UL);
+expect_size("none_v0_invalid", mk_simple(0UL, 0UL), 0UL);
+expect_size("none_v2_invalid", mk_simple(0UL, 2UL), 0UL);
+expect_size("all_v0_invalid", mk_simple(3UL, 0UL), 0UL);
+expect_size("all_v2_invalid", mk_simple(3UL, 2UL), 0UL);
+expect_size("unknown_type_invalid", mk_simple(4UL, 1UL), 0UL);
+/* NONE/ALL need only the 8-byte type+version prefix.  */
+expect_size("none_v1_prefix_only",
+            le(0UL, 4UL) + le(1UL, 4UL), 16UL);
+
+/* ---- POINTS v1 ---------------------------------------------------------- */
+
+expect_size("points_v1", mk_v1(1UL, 2UL, 3UL, 0UL, 24UL), 48UL);
+expect_size("points_v1_zero_points", mk_v1(1UL, 3UL, 0UL, 0UL, 0UL), 24UL);
+/* The dword at +12 is skipped by libhdf5; a huge one must not matter.  */
+expect_size("points_v1_bogus_length_huge",
+            mk_v1(1UL, 2UL, 3UL, 0xffffffffUL, 24UL), 48UL);
+expect_size("points_v1_bogus_length_small",
+            mk_v1(1UL, 2UL, 3UL, 1UL, 24UL), 48UL);
+expect_size("points_v1_rank_0_invalid", mk_v1(1UL, 0UL, 3UL, 0UL, 0UL), 0UL);
+expect_size("points_v1_rank_33_invalid", mk_v1(1UL, 33UL, 3UL, 0UL, 0UL), 0UL);
+expect_size("points_v1_rank_32", mk_v1(1UL, 32UL, 1UL, 0UL, 0UL),
+            24UL + 4UL * 32UL);
+
+/* ---- POINTS v2 ---------------------------------------------------------- */
+
+expect_size("points_v2_enc_2", mk_points_v2(2UL, 1UL, 5UL), 25UL);
+expect_size("points_v2_enc_4", mk_points_v2(4UL, 2UL, 3UL), 41UL);
+expect_size("points_v2_enc_8", mk_points_v2(8UL, 2UL, 3UL), 69UL);
+expect_size("points_v2_enc_1_invalid", mk_points_v2(1UL, 2UL, 3UL), 0UL);
+expect_size("points_v2_enc_0_invalid", mk_points_v2(0UL, 2UL, 3UL), 0UL);
+expect_size("points_v2_enc_3_invalid", mk_points_v2(3UL, 2UL, 3UL), 0UL);
+expect_size("points_v2_enc_5_invalid", mk_points_v2(5UL, 2UL, 3UL), 0UL);
+expect_size("points_v2_rank_0_invalid", mk_points_v2(4UL, 0UL, 3UL), 0UL);
+expect_size("points_v2_rank_33_invalid", mk_points_v2(4UL, 33UL, 1UL), 0UL);
+expect_size("points_v2_rank_32", mk_points_v2(4UL, 32UL, 1UL),
+            13UL + 4UL + 4UL * 32UL);
+
+/* ---- HYPERSLABS v1 ------------------------------------------------------ */
+
+expect_size("hyper_v1", mk_v1(2UL, 2UL, 2UL, 0UL, 32UL), 56UL);
+expect_size("hyper_v1_zero_blocks", mk_v1(2UL, 2UL, 0UL, 0UL, 0UL), 24UL);
+expect_size("hyper_v1_bogus_length_huge",
+            mk_v1(2UL, 2UL, 2UL, 0xffffffffUL, 32UL), 56UL);
+expect_size("hyper_v1_bogus_length_small",
+            mk_v1(2UL, 2UL, 2UL, 2UL, 32UL), 56UL);
+expect_size("hyper_v1_rank_0_invalid", mk_v1(2UL, 0UL, 2UL, 0UL, 0UL), 0UL);
+expect_size("hyper_v1_rank_33_invalid", mk_v1(2UL, 33UL, 2UL, 0UL, 0UL), 0UL);
+
+/* ---- HYPERSLABS v2 ------------------------------------------------------ */
+
+expect_size("hyper_v2_regular", mk_hyper_v2(1UL, 3UL, 0UL, 0UL), 113UL);
+expect_size("hyper_v2_regular_bogus_length_huge",
+            mk_hyper_v2(1UL, 3UL, 0xffffffffUL, 0UL), 113UL);
+expect_size("hyper_v2_irregular", mk_hyper_v2(0UL, 2UL, 0UL, 2UL), 89UL);
+expect_size("hyper_v2_irregular_bogus_length_huge",
+            mk_hyper_v2(0UL, 2UL, 0xffffffffUL, 2UL), 89UL);
+expect_size("hyper_v2_irregular_zero_blocks",
+            mk_hyper_v2(0UL, 2UL, 0UL, 0UL), 25UL);
+expect_size("hyper_v2_flags_2_invalid", mk_hyper_v2(2UL, 2UL, 0UL, 1UL), 0UL);
+expect_size("hyper_v2_flags_3_invalid", mk_hyper_v2(3UL, 2UL, 0UL, 1UL), 0UL);
+expect_size("hyper_v2_regular_rank_0_invalid",
+            mk_hyper_v2(1UL, 0UL, 0UL, 0UL), 0UL);
+expect_size("hyper_v2_regular_rank_33_invalid",
+            mk_hyper_v2(1UL, 33UL, 0UL, 0UL), 0UL);
+expect_size("hyper_v2_irregular_rank_0_invalid",
+            mk_hyper_v2(0UL, 0UL, 0UL, 1UL), 0UL);
+
+/* ---- HYPERSLABS v3 ------------------------------------------------------ */
+
+expect_size("hyper_v3_regular_enc_2", mk_hyper_v3(1UL, 2UL, 2UL, 0UL), 30UL);
+expect_size("hyper_v3_regular_enc_4", mk_hyper_v3(1UL, 4UL, 2UL, 0UL), 46UL);
+expect_size("hyper_v3_regular_enc_8", mk_hyper_v3(1UL, 8UL, 2UL, 0UL), 78UL);
+expect_size("hyper_v3_irregular_enc_2", mk_hyper_v3(0UL, 2UL, 2UL, 3UL), 40UL);
+expect_size("hyper_v3_irregular_enc_4", mk_hyper_v3(0UL, 4UL, 2UL, 3UL), 14UL + 4UL + 2UL * 4UL * 2UL * 3UL);
+expect_size("hyper_v3_irregular_enc_8", mk_hyper_v3(0UL, 8UL, 1UL, 1UL), 38UL);
+expect_size("hyper_v3_irregular_zero_blocks",
+            mk_hyper_v3(0UL, 4UL, 2UL, 0UL), 18UL);
+expect_size("hyper_v3_regular_enc_1_invalid",
+            mk_hyper_v3(1UL, 1UL, 2UL, 0UL), 0UL);
+expect_size("hyper_v3_regular_enc_0_invalid",
+            mk_hyper_v3(1UL, 0UL, 2UL, 0UL), 0UL);
+expect_size("hyper_v3_regular_enc_3_invalid",
+            mk_hyper_v3(1UL, 3UL, 2UL, 0UL), 0UL);
+expect_size("hyper_v3_regular_enc_16_invalid",
+            mk_hyper_v3(1UL, 16UL, 2UL, 0UL), 0UL);
+expect_size("hyper_v3_flags_2_invalid", mk_hyper_v3(2UL, 4UL, 2UL, 1UL), 0UL);
+expect_size("hyper_v3_flags_0x80_invalid",
+            mk_hyper_v3(0x80UL, 4UL, 2UL, 1UL), 0UL);
+expect_size("hyper_v3_regular_rank_0_invalid",
+            mk_hyper_v3(1UL, 4UL, 0UL, 0UL), 0UL);
+expect_size("hyper_v3_regular_rank_33_invalid",
+            mk_hyper_v3(1UL, 4UL, 33UL, 0UL), 0UL);
+expect_size("hyper_v3_irregular_rank_0_invalid",
+            mk_hyper_v3(0UL, 4UL, 0UL, 1UL), 0UL);
+
+/* ---- unknown versions --------------------------------------------------- */
+
+expect_size("points_v0_invalid",
+            le(1UL, 4UL) + le(0UL, 4UL) + zeros(32UL), 0UL);
+expect_size("points_v3_invalid",
+            le(1UL, 4UL) + le(3UL, 4UL) + zeros(32UL), 0UL);
+expect_size("hyper_v0_invalid",
+            le(2UL, 4UL) + le(0UL, 4UL) + zeros(32UL), 0UL);
+expect_size("hyper_v4_invalid",
+            le(2UL, 4UL) + le(4UL, 4UL) + zeros(32UL), 0UL);
+
+/* ---- 24-byte probes (as vds.pk and ref_enc.pk pass them) ---------------- */
+
+/* The result is the FULL selection size and may exceed the probe.  */
+expect_size("probe24_points_v1",
+            mk_v1(1UL, 2UL, 3UL, 0xffffffffUL, 24UL)[0:24], 48UL);
+expect_size("probe24_hyper_v1",
+            mk_v1(2UL, 2UL, 2UL, 0xffffffffUL, 32UL)[0:24], 56UL);
+expect_size("probe24_hyper_v2_regular",
+            mk_hyper_v2(1UL, 3UL, 0xffffffffUL, 0UL)[0:24], 113UL);
+expect_size("probe24_hyper_v3_regular_enc_8",
+            mk_hyper_v3(1UL, 8UL, 2UL, 0UL)[0:24], 78UL);
+expect_size("probe24_hyper_v3_irregular_enc_8",
+            mk_hyper_v3(0UL, 8UL, 2UL, 3UL)[0:24],
+            14UL + 8UL + 2UL * 8UL * 2UL * 3UL);
+expect_size("probe24_points_v2_enc_8",
+            mk_points_v2(8UL, 2UL, 3UL)[0:24], 69UL);
+expect_size("probe24_none", mk_simple(0UL, 1UL), 16UL);
+/* An irregular v2 selection keeps its block count at +17..+24, so it needs a
+   25-byte probe; dspace_sel_size passes 25.  */
+expect_size("probe25_hyper_v2_irregular",
+            mk_hyper_v2(0UL, 2UL, 0xffffffffUL, 2UL)[0:25], 89UL);
+expect("probe24_hyper_v2_irregular_is_truncated",
+       dspace_enc_sel_size(mk_hyper_v2(0UL, 2UL, 0UL, 2UL)[0:24], 0UL) == 0UL);
+
+/* A nonzero offset is honoured.  */
+var shifted = zeros(5UL) + mk_v1(1UL, 2UL, 3UL, 0UL, 24UL);
+expect("nonzero_offset", dspace_enc_sel_size(shifted, 5UL) == 48UL);
+expect("offset_past_end", dspace_enc_sel_size(shifted, 1000UL) == 0UL);
+expect("offset_near_u64_max",
+       dspace_enc_sel_size(shifted, 0xffffffffffffffffUL) == 0UL);
+
+/* ---- truncated headers -------------------------------------------------- */
+
+expect_size("empty_buffer", uint<8>[](), 0UL);
+expect_size("truncated_3_bytes", le(1UL, 3UL), 0UL);
+expect_size("truncated_7_bytes", (le(1UL, 4UL) + le(1UL, 4UL))[0:7], 0UL);
+expect_size("points_v1_truncated_16_bytes",
+            mk_v1(1UL, 2UL, 3UL, 0UL, 24UL)[0:16], 0UL);
+expect_size("points_v1_truncated_23_bytes",
+            mk_v1(1UL, 2UL, 3UL, 0UL, 24UL)[0:23], 0UL);
+expect_size("hyper_v1_truncated_20_bytes",
+            mk_v1(2UL, 2UL, 3UL, 0UL, 24UL)[0:20], 0UL);
+expect_size("hyper_v2_truncated_16_bytes",
+            mk_hyper_v2(1UL, 3UL, 0UL, 0UL)[0:16], 0UL);
+expect_size("hyper_v2_irregular_truncated_24_bytes",
+            mk_hyper_v2(0UL, 2UL, 0UL, 2UL)[0:24], 0UL);
+expect_size("hyper_v3_truncated_13_bytes",
+            mk_hyper_v3(1UL, 4UL, 2UL, 0UL)[0:13], 0UL);
+expect_size("hyper_v3_irregular_truncated_count",
+            mk_hyper_v3(0UL, 8UL, 2UL, 3UL)[0:21], 0UL);
+expect_size("points_v2_truncated_12_bytes",
+            mk_points_v2(4UL, 2UL, 3UL)[0:12], 0UL);
+expect_size("points_v2_truncated_count",
+            mk_points_v2(8UL, 2UL, 3UL)[0:20], 0UL);
+
+/* ---- arithmetic overflow: 0, no exception ------------------------------- */
+
+expect_size("points_v2_enc_8_overflow",
+            mk_points_v2_hdr(8UL, 32UL, 0xffffffffffffffffUL), 0UL);
+expect_size("points_v2_enc_8_overflow_rank_1",
+            mk_points_v2_hdr(8UL, 1UL, 0xffffffffffffffffUL), 0UL);
+expect_size("hyper_v2_irregular_overflow",
+            mk_hyper_v2_hdr(0xffffffffffffffffUL, 1UL), 0UL);
+expect_size("hyper_v2_irregular_overflow_large_count",
+            mk_hyper_v2_hdr(0x1000000000000000UL, 1UL), 0UL);
+expect_size("hyper_v3_irregular_enc_8_overflow",
+            mk_hyper_v3_hdr(8UL, 32UL, 0xffffffffffffffffUL), 0UL);
+expect_size("hyper_v3_irregular_enc_8_overflow_rank_1",
+            mk_hyper_v3_hdr(8UL, 1UL, 0x7fffffffffffffffUL), 0UL);
+/* Sum overflow rather than product overflow: unit * count fits, but adding the
+   base does not.  rank 1, enc 8: unit 16, base 22; count (2^64-1-22)/16 + 1
+   gives 16*count > 2^64-1-22.  */
+expect_size("hyper_v3_irregular_base_sum_overflow",
+            mk_hyper_v3_hdr(8UL, 1UL, 0x0fffffffffffffffUL), 0UL);
+
+
+/* ---- short valid selections at exact EOF -------------------------------- */
+
+/* Open a memory IOS holding BUF, then a sub-IOS spanning exactly its bytes so
+   iosize(get_ios) == BUF'length and the buffer ends at true EOF.  The caller
+   closes both (sub first).  */
+var eof_base = 0;
+fun open_exact = (byte[] buf) int:
+{
+    eof_base = open("*unit-dspace-enc-base*");
+    byte[buf'length] @ eof_base : 0#B = buf;
+    var sub = open("sub://" + ltos(eof_base) + "/0/" + ltos(buf'length as int<64>) + "/exact");
+    set_ios(sub);
+    return sub;
+}
+
+fun close_exact = (int sub) void:
+{
+    close(sub);
+    set_ios(eof_base);
+    close(eof_base);
+}
+
+/* Each case maps PREFIX + BUF in a fresh IOS so the selection ends exactly at
+   EOF; any over-wide probe would raise EC_eof.  */
+fun at_eof = (string name, byte[] prefix, byte[] buf, uint<64> want) void:
+{
+    var all = prefix + buf;
+    var eios = open_exact(all);
+    var sel = (prefix'length as uint<64>)#B;
+    var got = 0UL;
+    var raised = 0;
+    try { got = vds_sel_size_at(sel); }
+    catch { raised = 1; }
+    close_exact(eios);
+    expect("eof_" + name, raised == 0 && got == want);
+}
+
+var p17 = mk_points_v2(2UL, 1UL, 1UL);
+var h22 = mk_hyper_v3(1UL, 2UL, 1UL, 0UL);
+expect_size("points_v2_enc_2_rank_1_one_point", p17, 17UL);
+expect_size("hyper_v3_regular_enc_2_rank_1", h22, 22UL);
+at_eof("points_v2_17", zeros(3UL), p17, 17UL);
+at_eof("hyper_v3_22", zeros(3UL), h22, 22UL);
+at_eof("all_16", zeros(3UL), mk_simple(3UL, 1UL), 16UL);
+at_eof("none_16", zeros(3UL), mk_simple(0UL, 1UL), 16UL);
+/* NONE/ALL followed by a 4-byte checksum, 20 bytes total.  */
+at_eof("all_plus_checksum", zeros(3UL), mk_simple(3UL, 1UL) + zeros(4UL), 16UL);
+at_eof("none_plus_checksum", zeros(3UL), mk_simple(0UL, 1UL) + zeros(4UL), 16UL);
+/* Declared size past EOF, and fewer than 8 bytes: 0, no exception.  */
+at_eof("truncated_points", zeros(3UL), p17[0:16], 0UL);
+at_eof("short_7", zeros(3UL), zeros(7UL), 0UL);
+at_eof("invalid_header", zeros(3UL), mk_simple(9UL, 1UL) + zeros(8UL), 0UL);
+
+/* The same buffers through the ref_enc and print_dspace_enc entry points.  */
+fun ref_at_eof = (string name, byte[] buf) void:
+{
+    var rios = open_exact(buf);
+    var raised = 0;
+    try { rf_enc_print_sel_at(0#B, buf'length as uint<64>); }
+    catch { raised = 1; }
+    close_exact(rios);
+    expect("ref_" + name, raised == 0);
+}
+ref_at_eof("points_v2_17", p17);
+ref_at_eof("hyper_v3_22", h22);
+ref_at_eof("all_16", mk_simple(3UL, 1UL));
+ref_at_eof("invalid_header", mk_simple(9UL, 1UL) + zeros(8UL));
+ref_at_eof("zero_size_hyper_rank_0", mk_hyper_v3(1UL, 2UL, 0UL, 0UL));
+
+/* print_dspace_enc on a buffer whose selection is invalid must not raise.  */
+{
+    var dbuf = le(1UL, 1UL) + le(0UL, 1UL) + le(8UL, 1UL) + le(4UL, 4UL) + le(2UL, 1UL) + zeros(3UL)
+               + mk_simple(9UL, 1UL);
+    var dios = open_exact(dbuf);
+    var raised = 0;
+    try { print_dspace_enc(0#B); }
+    catch { raised = 1; }
+    close_exact(dios);
+    expect("print_dspace_enc_invalid_selection_no_raise", raised == 0);
+}
+
+/* ---- agreement with h5policy_selection_size ----------------------------- */
+
+/* For a COMPLETE buffer (available == buffer length) both sizers must return
+   the same number, including 0 for every rejected shape.  */
+fun agree = (string name, byte[] buf) void:
+{
+    var aios = open("*unit-dspace-enc-agree*");
+    byte[buf'length] @ aios : 0#B = buf;
+    h5policy_reset_findings;
+    h5policy_selection_reported = 0;
+    var hsz = h5policy_selection_size(aios, H5_UNTRUSTED_STRICT, 0#B,
+                                      buf'length as uint<64>,
+                                      "/unit", "unit", "unit");
+    close(aios);
+    var dsz = dspace_enc_sel_size(buf, 0UL);
+    if (hsz == dsz)
+        printf("PASS agree_%s\n", name);
+    else
+        {
+            printf("FAIL agree_%s: dspace_enc=%u64d h5policy=%u64d\n",
+                   name, dsz, hsz);
+            failures = failures + 1;
+        }
+}
+
+agree("none", mk_simple(0UL, 1UL));
+/* h5policy_selection_size ignores the NONE/ALL version (it returns 16 for any
+   version); dspace_enc_sel_size requires version 1.  libhdf5 itself accepts
+   NONE/ALL versions in [1, H5S_{NONE,ALL}_VERSION_LATEST], and LATEST is 1
+   (src/H5Spkg.h), so only version 1 is valid.  h5policy keeps returning 16 for
+   other versions on purpose, to preserve its established behaviour; NONE/ALL
+   with a bad version is therefore not compared.  */
+agree("all", mk_simple(3UL, 1UL));
+agree("points_v1", mk_v1(1UL, 2UL, 3UL, 0UL, 24UL));
+agree("points_v1_bogus_length", mk_v1(1UL, 2UL, 3UL, 0xffffffffUL, 24UL));
+agree("points_v1_rank_0", mk_v1(1UL, 0UL, 3UL, 0UL, 0UL));
+agree("points_v1_rank_33", mk_v1(1UL, 33UL, 3UL, 0UL, 0UL));
+agree("points_v2_enc_2", mk_points_v2(2UL, 1UL, 5UL));
+agree("points_v2_enc_4", mk_points_v2(4UL, 2UL, 3UL));
+agree("points_v2_enc_8", mk_points_v2(8UL, 2UL, 3UL));
+agree("points_v2_enc_1", mk_points_v2(1UL, 2UL, 3UL));
+agree("points_v2_enc_3", mk_points_v2(3UL, 2UL, 3UL));
+agree("points_v2_rank_0", mk_points_v2(4UL, 0UL, 3UL));
+agree("points_v2_rank_33", mk_points_v2(4UL, 33UL, 1UL));
+agree("hyper_v1", mk_v1(2UL, 2UL, 2UL, 0UL, 32UL));
+agree("hyper_v1_bogus_length", mk_v1(2UL, 2UL, 2UL, 0xffffffffUL, 32UL));
+agree("hyper_v1_rank_0", mk_v1(2UL, 0UL, 2UL, 0UL, 0UL));
+agree("hyper_v2_regular", mk_hyper_v2(1UL, 3UL, 0UL, 0UL));
+agree("hyper_v2_regular_bogus_length",
+      mk_hyper_v2(1UL, 3UL, 0xffffffffUL, 0UL));
+agree("hyper_v2_irregular", mk_hyper_v2(0UL, 2UL, 0UL, 2UL));
+agree("hyper_v2_irregular_bogus_length",
+      mk_hyper_v2(0UL, 2UL, 0xffffffffUL, 2UL));
+agree("hyper_v2_flags_2", mk_hyper_v2(2UL, 2UL, 0UL, 1UL));
+agree("hyper_v2_rank_0", mk_hyper_v2(1UL, 0UL, 0UL, 0UL));
+agree("hyper_v3_regular_enc_2", mk_hyper_v3(1UL, 2UL, 2UL, 0UL));
+agree("hyper_v3_regular_enc_4", mk_hyper_v3(1UL, 4UL, 2UL, 0UL));
+agree("hyper_v3_regular_enc_8", mk_hyper_v3(1UL, 8UL, 2UL, 0UL));
+agree("hyper_v3_irregular_enc_2", mk_hyper_v3(0UL, 2UL, 2UL, 3UL));
+agree("hyper_v3_irregular_enc_4", mk_hyper_v3(0UL, 4UL, 2UL, 3UL));
+agree("hyper_v3_irregular_enc_8", mk_hyper_v3(0UL, 8UL, 1UL, 1UL));
+agree("hyper_v3_enc_1", mk_hyper_v3(1UL, 1UL, 2UL, 0UL));
+agree("hyper_v3_flags_2", mk_hyper_v3(2UL, 4UL, 2UL, 1UL));
+agree("hyper_v3_rank_0", mk_hyper_v3(1UL, 4UL, 0UL, 0UL));
+agree("hyper_v3_rank_33", mk_hyper_v3(1UL, 4UL, 33UL, 0UL));
+agree("points_v2_overflow", mk_points_v2_hdr(8UL, 32UL, 0xffffffffffffffffUL));
+agree("hyper_v2_irregular_overflow",
+      mk_hyper_v2_hdr(0xffffffffffffffffUL, 1UL));
+agree("hyper_v3_irregular_overflow",
+      mk_hyper_v3_hdr(8UL, 32UL, 0xffffffffffffffffUL));
+
+if (failures != 0)
+    {
+        printf("UNIT DSPACE ENC: %i32d failure(s)\n", failures);
+        exit(1);
+    }
+printf("UNIT DSPACE ENC: all passed\n");

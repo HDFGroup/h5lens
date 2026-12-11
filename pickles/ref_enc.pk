@@ -247,12 +247,14 @@ fun rf_enc_print_sel_at = (offset<uint<64>,B> sel_abs_off,
         var sel = byte[16] @ sel_abs_off;
         dspace_enc_print_sel(sel, 0UL, "selection");
     } else {
-        if (available < 24UL) {
-            printf("  [invalid: heap object ends before selection probe]\n");
+        /* Valid selections can be as short as 17 bytes, so probe only what
+         * is available, capped at 25 (covers the irregular v2 block count). */
+        var probe_len = available < 25UL ? available : 25UL;
+        var sel_sz    = dspace_enc_sel_size(byte[probe_len] @ sel_abs_off, 0UL);
+        if (sel_sz == 0UL) {
+            printf("  [invalid selection]\n");
             return;
         }
-        var probe   = byte[24] @ sel_abs_off;
-        var sel_sz  = dspace_enc_sel_size(probe, 0UL);
         if (sel_sz > available) {
             printf("  [invalid: selection size %u64d exceeds heap object]\n", sel_sz);
             return;

@@ -1,0 +1,212 @@
+/* h5_selection.pk - pure sizing of serialized H5S selections.  */
+
+/* Copyright (C) 2026 The HDF Group.  */
+
+/* This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/* Stateless: no mutable globals and no load statements.  The caller must have
+   loaded common.pk (which brings h5_format_constants.pk and
+   bytes_to_u64_le_at).  Shared by dspace_enc.pk and h5policy's h5_vds.pk so the
+   two cannot disagree about how big a serialized selection is.
+
+   The layout rules mirror H5S__hyper_deserialize (src/H5Shyper.c) and
+   H5S__point_deserialize (src/H5Spoint.c):
+
+     NONE / ALL      type(4) version(4) pad(4) pad(4)                     16
+     POINTS  v1      type version <8 skipped> rank(4)@16 npoints(4)@20
+                     24 + 4*rank*npoints                    (enc_size pinned 4)
+     HYPER   v1      same header; block list, 2 coords per dim
+                     24 + 8*rank*nblocks
+     HYPER   v2      type version flags(1)@8 <4 skipped> rank(4)@13  (enc 8)
+                     regular   17 + 32*rank
+                     irregular nblocks(8)@17;  25 + 16*rank*nblocks
+     HYPER   v3      type version flags(1)@8 enc_size(1)@9 rank(4)@10
+                     regular   14 + 4*enc_size*rank
+                     irregular nblocks(enc_size)@14;
+                               14 + enc_size + 2*enc_size*rank*nblocks
+     POINTS  v2      type version enc_size(1)@8 rank(4)@9 npoints(enc_size)@13
+                     13 + enc_size + enc_size*rank*npoints
+
+   The "length" dwords at +12 (v1) and +9 (v2) are skipped by libhdf5 and are
+   never consulted here.  */
+
+/* enc_size legality.  libhdf5 filters it twice and the two filters disagree:
+   `enc_size & ~H5S_SELECT_INFO_ENC_SIZE_BITS` admits any subset of {2,4,8}, but
+   the following `switch` accepts only 2, 4 and 8 -- so the effective rule is
+   exactly {2,4,8}.  1 is refused.  */
+fun h5_sel_enc_size_valid = (uint<64> enc_size) int:
+{
+    return (enc_size == 2UL || enc_size == 4UL || enc_size == 8UL) ? 1 : 0;
+}
+
+/* H5S_SELECT_FLAG_BITS is H5S_HYPER_REGULAR alone: any other bit is refused.  */
+fun h5_sel_hyper_flags_valid = (uint<64> flags) int:
+{
+    return (flags & ~(H5S_HYPER_REGULAR as uint<64>)) == 0UL ? 1 : 0;
+}
+
+/* 1 <= rank <= H5S_MAX_RANK, checked by libhdf5 right after decoding it.  */
+fun h5_sel_rank_valid = (uint<64> rank) int:
+{
+    return (rank >= 1UL && rank <= H5S_MAX_RANK) ? 1 : 0;
+}
+
+/* base + unit * count, or 0 when that does not fit in 64 bits.  UNIT must be
+   nonzero (every caller derives it from a validated rank/enc_size).  */
+fun h5_sel_grow_size = (uint<64> base, uint<64> step, uint<64> count) uint<64>:
+{
+    if (count != 0UL && step > (0xffffffffffffffffUL - base) / count)
+        return 0UL;
+    return base + step * count;
+}
+
+fun h5_sel_points_v1_size = (uint<64> rank, uint<64> npoints) uint<64>:
+{
+    if (!h5_sel_rank_valid(rank))
+        return 0UL;
+    return h5_sel_grow_size(24UL, 4UL * rank, npoints);
+}
+
+fun h5_sel_points_v2_size = (uint<64> enc_size, uint<64> rank,
+                             uint<64> npoints) uint<64>:
+{
+    if (!h5_sel_enc_size_valid(enc_size) || !h5_sel_rank_valid(rank))
+        return 0UL;
+    return h5_sel_grow_size(13UL + enc_size, enc_size * rank, npoints);
+}
+
+fun h5_sel_hyper_v1_size = (uint<64> rank, uint<64> nblocks) uint<64>:
+{
+    if (!h5_sel_rank_valid(rank))
+        return 0UL;
+    return h5_sel_grow_size(24UL, 8UL * rank, nblocks);
+}
+
+fun h5_sel_hyper_v2_regular_size = (uint<64> rank) uint<64>:
+{
+    if (!h5_sel_rank_valid(rank))
+        return 0UL;
+    return 17UL + 32UL * rank;
+}
+
+fun h5_sel_hyper_v2_irregular_size = (uint<64> rank, uint<64> nblocks) uint<64>:
+{
+    if (!h5_sel_rank_valid(rank))
+        return 0UL;
+    return h5_sel_grow_size(25UL, 16UL * rank, nblocks);
+}
+
+fun h5_sel_hyper_v3_regular_size = (uint<64> enc_size, uint<64> rank) uint<64>:
+{
+    if (!h5_sel_enc_size_valid(enc_size) || !h5_sel_rank_valid(rank))
+        return 0UL;
+    return 14UL + 4UL * enc_size * rank;
+}
+
+fun h5_sel_hyper_v3_irregular_size = (uint<64> enc_size, uint<64> rank,
+                                      uint<64> nblocks) uint<64>:
+{
+    if (!h5_sel_enc_size_valid(enc_size) || !h5_sel_rank_valid(rank))
+        return 0UL;
+    return h5_sel_grow_size(14UL + enc_size, 2UL * enc_size * rank, nblocks);
+}
+
+/* 1 when data[off, off + need) lies inside DATA.  Written so that neither
+   off + need nor the subtraction can wrap.  */
+fun h5_sel_have = (byte[] data, uint<64> off, uint<64> need) int:
+{
+    var len = data'length as uint<64>;
+    return (off <= len && need <= len - off) ? 1 : 0;
+}
+
+/* Declared total byte count of the serialized selection that starts at
+   data[off], or 0 when the type/version is unknown, a header field is invalid
+   (flags, enc_size, rank), the header itself is truncated, or the size does not
+   fit in 64 bits.
+
+   Only HEADER bytes are bounds-checked against DATA.  The returned total may
+   exceed the bytes DATA holds -- callers pass a 24-byte probe and must compare
+   the result against the real container size before mapping that many bytes.
+   NONE and ALL need only their 8-byte type/version prefix.  */
+fun h5_sel_encoded_size = (byte[] data, uint<64> off) uint<64>:
+{
+    if (!h5_sel_have(data, off, 8UL))
+        return 0UL;
+    var st = bytes_to_u64_le_at(data, off, 4UL);
+    var ver = bytes_to_u64_le_at(data, off + 4UL, 4UL);
+
+    if (st == H5S_SEL_NONE || st == H5S_SEL_ALL)
+        return ver == 1UL ? 16UL : 0UL;
+
+    if ((st == H5S_SEL_POINTS || st == H5S_SEL_HYPERSLABS) && ver == 1UL)
+    {
+        if (!h5_sel_have(data, off, 24UL))
+            return 0UL;
+        var rank1 = bytes_to_u64_le_at(data, off + 16UL, 4UL);
+        var count1 = bytes_to_u64_le_at(data, off + 20UL, 4UL);
+        if (st == H5S_SEL_HYPERSLABS)
+            return h5_sel_hyper_v1_size(rank1, count1);
+        return h5_sel_points_v1_size(rank1, count1);
+    }
+
+    if (st == H5S_SEL_HYPERSLABS && ver == 2UL)
+    {
+        if (!h5_sel_have(data, off, 17UL))
+            return 0UL;
+        var flags2 = data[off + 8UL] as uint<64>;
+        var rank2 = bytes_to_u64_le_at(data, off + 13UL, 4UL);
+        if (!h5_sel_hyper_flags_valid(flags2))
+            return 0UL;
+        if ((flags2 & (H5S_HYPER_REGULAR as uint<64>)) != 0UL)
+            return h5_sel_hyper_v2_regular_size(rank2);
+        if (!h5_sel_have(data, off, 25UL))
+            return 0UL;
+        return h5_sel_hyper_v2_irregular_size(
+            rank2, bytes_to_u64_le_at(data, off + 17UL, 8UL));
+    }
+
+    if (st == H5S_SEL_HYPERSLABS && ver == 3UL)
+    {
+        if (!h5_sel_have(data, off, 14UL))
+            return 0UL;
+        var flags3 = data[off + 8UL] as uint<64>;
+        var enc3 = data[off + 9UL] as uint<64>;
+        var rank3 = bytes_to_u64_le_at(data, off + 10UL, 4UL);
+        if (!h5_sel_hyper_flags_valid(flags3) || !h5_sel_enc_size_valid(enc3))
+            return 0UL;
+        if ((flags3 & (H5S_HYPER_REGULAR as uint<64>)) != 0UL)
+            return h5_sel_hyper_v3_regular_size(enc3, rank3);
+        if (!h5_sel_have(data, off, 14UL + enc3))
+            return 0UL;
+        return h5_sel_hyper_v3_irregular_size(
+            enc3, rank3, bytes_to_u64_le_at(data, off + 14UL, enc3));
+    }
+
+    if (st == H5S_SEL_POINTS && ver == 2UL)
+    {
+        if (!h5_sel_have(data, off, 13UL))
+            return 0UL;
+        var encp = data[off + 8UL] as uint<64>;
+        var rankp = bytes_to_u64_le_at(data, off + 9UL, 4UL);
+        if (!h5_sel_enc_size_valid(encp))
+            return 0UL;
+        if (!h5_sel_have(data, off, 13UL + encp))
+            return 0UL;
+        return h5_sel_points_v2_size(
+            encp, rankp, bytes_to_u64_le_at(data, off + 13UL, encp));
+    }
+
+    return 0UL;
+}

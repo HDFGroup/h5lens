@@ -17,6 +17,7 @@
  */
 
 load "common.pk";
+load "h5_selection.pk";
 load "superblock.pk";
 load "ohdr_msgs.pk";
 load "lookup3.pk";
