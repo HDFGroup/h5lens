@@ -327,6 +327,92 @@ def test_snod_symbol_count_repair(tmp):
     assert_accept(repaired)
 
 
+def make_unequal_width_old_style(path, o, l, soft=False):
+    """Old-style file with offset size o, length size l and four links.
+
+    Hard links only by default: h5patch counts the contiguous hard-link prefix
+    of a node and deliberately never resurrects a soft-link entry.  With soft
+    set, the fourth link is a soft link instead."""
+    import numpy as np
+    fcpl = h5py.h5p.create(h5py.h5p.FILE_CREATE)
+    fcpl.set_sizes(o, l)
+    fapl = h5py.h5p.create(h5py.h5p.FILE_ACCESS)
+    fapl.set_libver_bounds(h5py.h5f.LIBVER_EARLIEST, h5py.h5f.LIBVER_LATEST)
+    fid = h5py.h5f.create(path.encode(), h5py.h5f.ACC_TRUNC, fcpl=fcpl, fapl=fapl)
+    with h5py.File(fid) as h:
+        for name in (("a", "b", "c") if soft else ("a", "b", "c", "d")):
+            h.create_dataset(name, data=np.arange(3, dtype="i4"))
+        if soft:
+            h["d"] = h5py.SoftLink("/a")
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    assert raw[8] in (0, 1) and (raw[13], raw[14]) == (o, l), (raw[8], raw[13], raw[14])
+    assert b"SNOD" in raw
+    return raw
+
+
+def assert_unequal_width_links(path):
+    with h5py.File(path, "r") as h:
+        assert sorted(h.keys()) == ["a", "b", "c", "d"], list(h.keys())
+        assert h["d"][()].tolist() == [0, 1, 2]
+
+
+def test_unequal_width_snod_symbol_count_repair(tmp):
+    for o, l in ((4, 8), (8, 4)):
+        tag = f"o{o}_l{l}"
+        damaged = os.path.join(tmp, f"{tag}_snod.h5")
+        repaired = os.path.join(tmp, f"{tag}_snod_repaired.h5")
+        plan = os.path.join(tmp, f"{tag}_snod.plan.json")
+        make_unequal_width_old_style(damaged, o, l)
+        corrupt_first_snod_count(damaged)
+
+        run([H5PATCH, "plan", damaged, "-o", plan])
+        spec = json.load(open(plan))
+        snod = [a for a in spec["actions"] if a["target"]["structure"] == "symbol_table_node"]
+        assert len(snod) == 1, spec
+        new = int.from_bytes(bytes.fromhex(snod[0]["writes"][0]["new_hex"]), "little")
+        assert new == 4, (tag, new)
+
+        run([H5PATCH, "apply", damaged, plan, "--output", repaired])
+        assert_accept(repaired)
+        assert_unequal_width_links(repaired)
+
+
+def test_intact_mixed_snod_needs_no_repair(tmp):
+    """A valid soft link ends the contiguous hard-link prefix; that is not damage."""
+    for o, l in ((4, 8), (8, 4)):
+        tag = f"o{o}_l{l}"
+        path = os.path.join(tmp, f"{tag}_mixed.h5")
+        plan = os.path.join(tmp, f"{tag}_mixed.plan.json")
+        raw = make_unequal_width_old_style(path, o, l, soft=True)
+        snod = raw.find(b"SNOD")
+        assert int.from_bytes(raw[snod + 6:snod + 8], "little") == 4, tag
+        run([H5PATCH, "plan", path, "-o", plan])
+        with open(plan) as fh:
+            spec = json.load(fh)
+        assert spec["actions"] == [], (tag, spec)
+
+
+def test_unequal_width_signature_repair(tmp):
+    for o, l in ((4, 8), (8, 4)):
+        tag = f"o{o}_l{l}"
+        damaged = os.path.join(tmp, f"{tag}_sig.h5")
+        repaired = os.path.join(tmp, f"{tag}_sig_repaired.h5")
+        plan = os.path.join(tmp, f"{tag}_sig.plan.json")
+        raw = bytearray(make_unequal_width_old_style(damaged, o, l))
+        raw[0] ^= 0xFF
+        with open(damaged, "wb") as fh:
+            fh.write(raw)
+
+        run([H5PATCH, "plan", damaged, "-o", plan])
+        spec = json.load(open(plan))
+        assert [a["kind"] for a in spec["actions"]] == ["replace_bytes"], (tag, spec)
+
+        run([H5PATCH, "apply", damaged, plan, "--output", repaired])
+        assert_accept(repaired)
+        assert_unequal_width_links(repaired)
+
+
 def test_depth0_btree_total_count_repair(tmp):
     src = os.path.join(CORPUS, "valid", "dense_links.h5")
     damaged = os.path.join(tmp, "bad_bthd_total_count.h5")
@@ -676,6 +762,9 @@ def main():
         test_object_header_checksum_repair(tmp)
         test_v1_object_header_message_count_repair(tmp)
         test_snod_symbol_count_repair(tmp)
+        test_unequal_width_snod_symbol_count_repair(tmp)
+        test_intact_mixed_snod_needs_no_repair(tmp)
+        test_unequal_width_signature_repair(tmp)
         test_depth0_btree_total_count_repair(tmp)
         test_v4_chunk_layout_element_size_repair(tmp)
         test_superblock_base_address_repair(tmp)
