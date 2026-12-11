@@ -109,6 +109,15 @@ byte[fshd'length] @ ios : 576#B = fshd;
 var fs_header = fs_hdr @ ios : 576#B;
 expect_checksum("free_space_header_accepts_valid_checksum", fs_header.chksum != 0U);
 
+/* Empty indexes have a checksummed header but no subordinate block. */
+var undef = [0xffUB, 0xffUB, 0xffUB, 0xffUB];
+var empty_ea = seal(eahd[0:eahd'length - 8] + undef);
+byte[empty_ea'length] @ ios : 704#B = empty_ea;
+print_ea(704#B);
+var empty_fa = seal(fahd[0:fahd'length - 8] + undef);
+byte[empty_fa'length] @ ios : 768#B = empty_fa;
+print_fa(768#B);
+
 /* Changing only the stored checksum must cause the map to fail. */
 var corrupt_eahd = eahd[0:eahd'length - 4]
                    + hdf5_u32_le_bytes(ea_header.chksum ^ 1U);
