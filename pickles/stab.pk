@@ -37,7 +37,7 @@
  *                                     global_sizeof_offsets / global_sizeof_lengths
  *   (poke) load "stab.pk"         <- this file
  *
- * global_sizeof_offsets must be set (by mapping the superblock) before any
+ * Both width globals must be set (by mapping the superblock) before any
  * stab_ent or stab_node is actually mapped with @.
  * h5explain.pk and construct.pk handle both requirements automatically.
  */
@@ -51,9 +51,10 @@
  * ----------------------------------------------------------------------- */
 
 type stab_ent = struct {
-    byte[global_sizeof_offsets] lnk_nm_off_raw;     /* Link name offset */
+    byte[global_sizeof_lengths] lnk_nm_off_raw;     /* Offset in local heap */
     byte[global_sizeof_offsets] ohdr_addr_raw;      /* Object header address */
-    uint<32> cache_type: cache_type < 3;            /* Cache type */
+    /* Two cached group addresses must fit in the 16-byte scratch pad. */
+    uint<32> cache_type: cache_type < 3 && (cache_type != 1 || global_sizeof_offsets <= 8);
     uint<32> res;                                   /* Reserved */
     union {
         struct {
@@ -64,6 +65,8 @@ type stab_ent = struct {
         uint<32> slink: cache_type == 2;        /* Symbolic link */
         byte[16] pad: cache_type > 2 || cache_type == 0;       /* Scratch-pad space */
     } scratch_pad;
+    /* Even a four-byte soft-link offset occupies a full on-disk slot. */
+    byte[16UL - scratch_pad'size /#B] scratch_padding if scratch_pad'size < 16#B;
 };
 
 /* ----------------------------------------------------------------------- *
