@@ -478,6 +478,35 @@ if(POKE_EXECUTABLE)
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
+    # These seven h5policy unit checks are synthetic and in-memory: they need
+    # only poke, not h5py or the generated corpus, so CI's `checks` job (which
+    # excludes ^h5policy_regression$) still exercises them.
+    foreach(H5POLICY_UNIT datatype messages fsinfo limits reached consumer paths)
+        add_test(
+            NAME h5policy_${H5POLICY_UNIT}_regression
+            COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                    "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/unit_${H5POLICY_UNIT}.pk"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        set_tests_properties(h5policy_${H5POLICY_UNIT}_regression PROPERTIES
+            TIMEOUT 30
+            ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+        )
+    endforeach()
+
+    # Exercises h5policy's timeout/argument wrapper with a temporary PATH stub;
+    # needs no h5py and no corpus.
+    find_program(BASH_EXECUTABLE bash)
+    if(BASH_EXECUTABLE)
+        add_test(
+            NAME h5policy_report_wrapper_regression
+            COMMAND "${BASH_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/unit_report_wrapper.sh"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        )
+        set_tests_properties(h5policy_report_wrapper_regression PROPERTIES TIMEOUT 30)
+    endif()
+
     message(STATUS "shared pickle regression tests enabled (poke: ${POKE_EXECUTABLE})")
 else()
     message(STATUS "shared pickle regression tests skipped (needs poke)")
@@ -527,6 +556,40 @@ if(POKE_EXECUTABLE AND H5POLICY_H5PY_RC EQUAL 0)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
     set_tests_properties(userblock_stored_eof_regression PROPERTIES TIMEOUT 300)
+    # Issues #122 / #143: writes temporary (O=4, L=8) and (O=8, L=4) files with
+    # h5py + numpy and runs h5policy on them; needs no generated corpus.
+    add_test(
+        NAME h5policy_snod_unequal_widths_regression
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/check_snod_unequal_widths.py"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_snod_unequal_widths_regression PROPERTIES TIMEOUT 120)
+    # Creates temporary h5py files and checks strict-UTF-8 JSON and
+    # utf-8-percent-v1 path round-tripping through h5policy.
+    add_test(
+        NAME h5policy_path_encoding_regression
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/check_path_encoding.py"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_path_encoding_regression PROPERTIES TIMEOUT 60)
+    # Reads three generated corpus fixtures (valid/simple_dataset.h5,
+    # malformed/bad_btree_key.h5, valid/cache_image.h5), so like
+    # cache_image_docs_regression it depends on h5policy_regression for local
+    # CTest runs; CI's checks job runs it directly after h5policy-gencorpus.
+    add_test(
+        NAME h5policy_seam_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet
+                -c "var seam_tests_dir = \"${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests\";"
+                -L "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/unit_seam.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_seam_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+        DEPENDS h5policy_regression
+    )
     add_test(
         NAME h5patch_regression
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/h5patch/tests/run.sh"
