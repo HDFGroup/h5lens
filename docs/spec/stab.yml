@@ -29,12 +29,12 @@ layouts:
   - title: "Symbol Table Entry"
     type: stab_ent
     rows:
-      - [{label: "Link Name Offset", span: 4, width: O}]
+      - [{label: "Link Name Offset", span: 4, width: L}]
       - [{label: "Object Header Address", span: 4, width: O}]
       - [{label: "Cache Type", span: 4}]
       - [{label: "Reserved", span: 4}]
       - [{label: "Scratch-pad Space (16 bytes)", span: 4}]
-    note: "`O` is the size of offsets."
+    note: "`L` is the size of lengths; `O` is the size of offsets. Each entry occupies `L + O + 24` bytes, regardless of cache type."
 
 types:
   stab_ent:
@@ -65,12 +65,15 @@ types:
         desc: >
           16-byte scratch-pad area. Interpretation is determined by
           `cache_type`. See variants below.
+      scratch_padding:
+        desc: "Unused bytes after the cached fields, up to the end of the 16-byte scratch pad."
     variants:
       obj_info:
         desc: >
           Present when `cache_type == 1`. Caches the group's B-tree and
           local heap addresses so that the symbol table can be traversed
-          without first mapping the object header.
+          without first mapping the object header. This variant is only
+          representable for `O <= 8`: the two addresses must fit in 16 bytes.
         fields:
           btree_addr_raw:
             desc: "File address of the root B-tree node for the group's symbol table."
@@ -78,8 +81,8 @@ types:
             desc: "File address of the local heap containing link names for the group."
       slink:
         desc: >
-          Present when `cache_type == 2`. Stores the byte offset of the
-          symbolic-link target string within the local heap.
+          Present when `cache_type == 2`. The first four bytes store the
+          offset of the target string within the local heap; 12 bytes are unused.
       pad:
         desc: >
           Present when `cache_type == 0`. The 16 bytes are undefined and
