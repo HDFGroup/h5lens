@@ -761,8 +761,8 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
        does.  Client 0 stores only an address, so the layout's fixed chunk size
        is the stored size and a zero there is a dataspace/layout fault caught
        elsewhere -- hence size_width 0 and the chunk_byte_size fallback below. */
-    var fa_size_width = client_id == 1UL && raw_elmt_size > o + 4UL
-                        ? raw_elmt_size - o - 4UL : 0UL;
+    var fa_size_width = client_id == 1UL
+                        ? h5_array_chunk_size_width(raw_elmt_size, o) : 0UL;
     var page_bits = h5policy_msg_u64_at(ios, profile, hdr_addr#B + 7#B, 1UL);
     var nelmts = h5policy_msg_u64_at(ios, profile, hdr_addr#B + 8#B, el);
     var dblk_raw = h5policy_msg_bytes(ios, profile, hdr_addr#B + (8UL + el)#B, o);
@@ -882,10 +882,10 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
     /* Paged data block: prefix (+page-init bitmap +prefix checksum) followed by
        one page per group of dblk_page_nelmts elements (last page shorter), each
        with its own checksum.  Only pages flagged initialized carry chunks.  */
-    var page_nelmts = 1UL <<. page_bits;
-    var npages = (nelmts + page_nelmts - 1UL) / page_nelmts;
-    var last_page_nelmts = nelmts - ((npages - 1UL) * page_nelmts);
-    var page_init_size = (npages + 7UL) / 8UL;
+    var page_nelmts = h5_array_page_nelmts(page_bits);
+    var npages = h5_fa_npages(nelmts, page_nelmts);
+    var last_page_nelmts = h5_fa_last_page_nelmts(nelmts, page_nelmts);
+    var page_init_size = h5_array_page_init_size(npages);
     var db_prefix = 6UL + o + page_init_size + 4UL;
     var full_page_bytes =
         h5policy_checked_add_u64(h5policy_checked_mul_u64(page_nelmts, raw_elmt_size,
@@ -927,7 +927,15 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
                                  "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
                                  dblk_addr#B, object,
                                  "fixed array data block size overflow");
-    if (!h5policy_checked_addr_range(dblk_addr, db_prefix + all_pages, file_size,
+    if (all_pages > 0xffffffffffffffffUL - db_prefix)
+        {
+            h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
+                                dblk_addr#B, object,
+                                "fixed array data block size overflow");
+            return ctx;
+        }
+    var total_size = db_prefix + all_pages;
+    if (!h5policy_checked_addr_range(dblk_addr, total_size, file_size,
                                      "fixed array paged data block outside file",
                                      dblk_addr#B, object))
         return ctx;
@@ -1034,23 +1042,6 @@ type H5PolicyEAConfig = struct
     uint<64> chunk_byte_size;
 };
 
-fun h5policy_ea_is_power_of_two = (uint<64> value) int:
-{
-    return value != 0UL && (value & (value - 1UL)) == 0UL;
-}
-
-fun h5policy_ea_log2 = (uint<64> value) uint<64>:
-{
-    var result = 0UL;
-    var v = value;
-    while (v > 1UL)
-        {
-            v = v .>> 1UL;
-            result = result + 1UL;
-        }
-    return result;
-}
-
 /* EA index/super/data blocks form a tree even though only the B-tree formats
    use that name.  A repeated child address is invalid sharing or a cycle; use
    the common visited set to bound it and make the corruption explicit. */
@@ -1074,7 +1065,7 @@ fun h5policy_validate_ea_elements = (int ios, H5PolicyProfile profile,
 {
     var o = global_sizeof_offsets as uint<64>;
     var size_width = cfg.client_id == 1UL
-                     ? cfg.raw_elmt_size - o - 4UL : 0UL;
+                     ? h5_array_chunk_size_width(cfg.raw_elmt_size, o) : 0UL;
     var i = 0UL;
     while (i < count)
         {
@@ -1282,15 +1273,14 @@ fun h5policy_walk_ea_sblock = (int ios, H5PolicyProfile profile,
         return ctx;
 
     var o = global_sizeof_offsets as uint<64>;
-    var ndblks = 1UL <<. (sblock_index / 2UL);
-    var dblock_factor = 1UL <<. ((sblock_index + 1UL) / 2UL);
+    var ndblks = h5_ea_sblk_ndblks(sblock_index);
+    var dblock_factor = h5_ea_sblk_dblk_factor(sblock_index);
     var dblock_nelmts = h5policy_checked_mul_u64(
         dblock_factor, cfg.data_blk_min_elmts, 0xffffffffffffffffUL,
         "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", sblock_addr#B, object,
         "extensible-array secondary-block geometry overflow");
-    var npages = dblock_nelmts > cfg.page_nelmts
-                 ? dblock_nelmts / cfg.page_nelmts : 0UL;
-    var page_init_size = npages > 0UL ? (npages + 7UL) / 8UL : 0UL;
+    var npages = h5_ea_dblk_npages(dblock_nelmts, cfg.page_nelmts);
+    var page_init_size = h5_array_page_init_size(npages);
     var all_page_init = h5policy_checked_mul_u64(
         ndblks, page_init_size, 0xffffffffffffffffUL,
         "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", sblock_addr#B, object,
@@ -1469,10 +1459,10 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
             && (raw_elmt_size <= o + 4UL || raw_elmt_size > o + 4UL + el)))
         geometry_ok = 0;
     if (max_nelmts_bits == 0UL || max_nelmts_bits > 64UL
-        || !h5policy_ea_is_power_of_two(data_blk_min_elmts)
-        || h5policy_ea_log2(data_blk_min_elmts) > max_nelmts_bits
+        || !is_power_of_two(data_blk_min_elmts)
+        || log2_pow2(data_blk_min_elmts) > max_nelmts_bits
         || sup_blk_min_data_ptrs < 2UL
-        || !h5policy_ea_is_power_of_two(sup_blk_min_data_ptrs)
+        || !is_power_of_two(sup_blk_min_data_ptrs)
         || page_bits == 0UL || page_bits > max_nelmts_bits
         || page_bits >= 64UL)
         geometry_ok = 0;
@@ -1484,9 +1474,8 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
             return ctx;
         }
 
-    var data_min_bits = h5policy_ea_log2(data_blk_min_elmts);
-    var nsblks = 1UL + max_nelmts_bits - data_min_bits;
-    var iblk_nsblks = 2UL * h5policy_ea_log2(sup_blk_min_data_ptrs);
+    var nsblks = h5_ea_nsblks(max_nelmts_bits, data_blk_min_elmts);
+    var iblk_nsblks = h5_ea_iblk_nsblks(sup_blk_min_data_ptrs);
     if (iblk_nsblks > nsblks)
         {
             h5policy_emit_error("H5_CORRUPT_EXTENSIBLE_ARRAY_GEOMETRY",
@@ -1494,10 +1483,10 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
                                 "extensible-array index-block group count exceeds the array geometry");
             return ctx;
         }
-    var ndblk_addrs = 2UL * (sup_blk_min_data_ptrs - 1UL);
-    var nsblk_addrs = nsblks - iblk_nsblks;
-    var page_nelmts = 1UL <<. page_bits;
-    var first_sblock_factor = 1UL <<. ((iblk_nsblks + 1UL) / 2UL);
+    var ndblk_addrs = h5_ea_ndblk_addrs(sup_blk_min_data_ptrs);
+    var nsblk_addrs = h5_ea_nsblk_addrs(nsblks, iblk_nsblks);
+    var page_nelmts = h5_array_page_nelmts(page_bits);
+    var first_sblock_factor = h5_ea_sblk_dblk_factor(iblk_nsblks);
     var first_sblock_nelmts = h5policy_checked_mul_u64(
         first_sblock_factor, data_blk_min_elmts,
         0xffffffffffffffffUL,
@@ -1517,7 +1506,7 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
         hdr_addr = hdr_addr,
         client_id = client_id,
         raw_elmt_size = raw_elmt_size,
-        arr_off_size = (max_nelmts_bits + 7UL) / 8UL,
+        arr_off_size = h5_ea_arr_off_size(max_nelmts_bits),
         idx_blk_elmts = idx_blk_elmts,
         data_blk_min_elmts = data_blk_min_elmts,
         iblk_nsblks = iblk_nsblks,
@@ -1643,8 +1632,8 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
     var group = 0UL;
     while (group < iblk_nsblks)
         {
-            var ndblks = 1UL <<. (group / 2UL);
-            var factor = 1UL <<. ((group + 1UL) / 2UL);
+            var ndblks = h5_ea_sblk_ndblks(group);
+            var factor = h5_ea_sblk_dblk_factor(group);
             var dblock_nelmts = h5policy_checked_mul_u64(
                 factor, data_blk_min_elmts, 0xffffffffffffffffUL,
                 "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", idx_blk_addr#B,
@@ -1707,8 +1696,8 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
                             ios, profile, ctx, addr, group, group_start,
                             cfg, file_size, object);
                 }
-            var ndblks = 1UL <<. (group / 2UL);
-            var factor = 1UL <<. ((group + 1UL) / 2UL);
+            var ndblks = h5_ea_sblk_ndblks(group);
+            var factor = h5_ea_sblk_dblk_factor(group);
             var dblock_nelmts = h5policy_checked_mul_u64(
                 factor, data_blk_min_elmts, 0xffffffffffffffffUL,
                 "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", idx_blk_addr#B,

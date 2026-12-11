@@ -29,7 +29,7 @@
  *   (poke) .load pickles/superblock.pk   <- sets global_sizeof_offsets and
  *                                                global_sizeof_lengths
  *   (poke) .load pickles/ohdr.pk
- *   (poke) .load pickles/farray.pk
+ *   (poke) .load pickles/farray.pk       <- loads h5_array_geometry.pk itself
  *
  * Quick start:
  *
@@ -75,6 +75,11 @@
  *   4-byte page checksum.  Pages have no signature.
  */
 
+/* The size formulas live in h5_array_geometry.pk, a pickle of pure functions
+ * with no `var`, so h5policy can share them without loading this file and
+ * re-running the global_fa_* declarations below.  */
+load "h5_array_geometry.pk";
+
 /* ----------------------------------------------------------------------- *
  * Global Fixed Array parameters
  *
@@ -104,11 +109,9 @@ fun set_fa_raw_elmt_size = (uint<8> sz) int:
     global_fa_raw_elmt_size = sz;
     /* For filtered elements the chunk-size field occupies whatever bytes
      * remain after the address and the 4-byte filter mask.             */
-    var off_sz = global_sizeof_offsets as uint<8>;
-    if (sz > off_sz + 4UB)
-        global_fa_chunk_size_len = sz - off_sz - 4UB;
-    else
-        global_fa_chunk_size_len = 0UB;
+    global_fa_chunk_size_len =
+        h5_array_chunk_size_width(sz as uint<64>,
+                                  global_sizeof_offsets as uint<64>) as uint<8>;
     return 1;
 };
 
@@ -126,25 +129,16 @@ fun set_fa_nelmts = (uint<64> n) int:
 {
     global_fa_nelmts = n;
 
-    if (global_fa_max_dblk_page_nelmts_bits > 0UB) {
-        global_fa_dblk_page_nelmts =
-            1UL <<. (global_fa_max_dblk_page_nelmts_bits as uint<64>);
+    /* 0 for bits == 0 (no paging) and for bits >= 64 (no array is larger).  */
+    var page_nelmts = h5_array_page_nelmts(
+        global_fa_max_dblk_page_nelmts_bits as uint<64>);
 
-        if (n > global_fa_dblk_page_nelmts) {
-            /* Ceiling division: npages = ceil(nelmts / page_nelmts) */
-            global_fa_npages =
-                (n + global_fa_dblk_page_nelmts - 1UL)
-                / global_fa_dblk_page_nelmts;
-            global_fa_last_page_nelmts =
-                n - (global_fa_npages - 1UL) * global_fa_dblk_page_nelmts;
-            /* Ceiling division: ceil(npages / 8) */
-            global_fa_dblk_page_init_size =
-                (global_fa_npages + 7UL) / 8UL;
-        } else {
-            global_fa_npages           = 0UL;
-            global_fa_last_page_nelmts = n;
-            global_fa_dblk_page_init_size = 0UL;
-        }
+    if (page_nelmts > 0UL) {
+        global_fa_dblk_page_nelmts    = page_nelmts;
+        global_fa_npages              = h5_fa_npages(n, page_nelmts);
+        global_fa_last_page_nelmts    = h5_fa_last_page_nelmts(n, page_nelmts);
+        global_fa_dblk_page_init_size =
+            h5_array_page_init_size(global_fa_npages);
     } else {
         /* max_dblk_page_nelmts_bits == 0 means no paging */
         global_fa_npages                = 0UL;

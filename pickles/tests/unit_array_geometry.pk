@@ -1,0 +1,275 @@
+/* Regression coverage for the pure Fixed Array / Extensible Array geometry
+ * helpers in h5_array_geometry.pk, and for their agreement with the global_fa_*
+ * / global_ea_* values the interactive setters in farray.pk / earray.pk store.
+ * No file I/O: every case is arithmetic. */
+load "common.pk";
+load "earray.pk";
+load "farray.pk";
+
+var failures = 0;
+
+fun expect_true = (string name, int cond) void:
+{
+    if (cond)
+        printf("PASS %s\n", name);
+    else {
+        printf("FAIL %s\n", name);
+        failures = failures + 1;
+    }
+}
+
+fun expect_eq = (string name, uint<64> got, uint<64> want) void:
+{
+    if (got == want)
+        printf("PASS %s\n", name);
+    else {
+        printf("FAIL %s: got %u64d, want %u64d\n", name, got, want);
+        failures = failures + 1;
+    }
+}
+
+var MAXU = 0xffffffffffffffffUL;
+var TWO63 = 0x8000000000000000UL;
+
+/* ---- common.pk ---------------------------------------------------------- */
+expect_true("pow2_0_is_not",   is_power_of_two(0UL) == 0);
+expect_true("pow2_1",          is_power_of_two(1UL) == 1);
+expect_true("pow2_2",          is_power_of_two(2UL) == 1);
+expect_true("pow2_3_is_not",   is_power_of_two(3UL) == 0);
+expect_true("pow2_4",          is_power_of_two(4UL) == 1);
+expect_true("pow2_256",        is_power_of_two(256UL) == 1);
+expect_true("pow2_255_is_not", is_power_of_two(255UL) == 0);
+expect_true("pow2_2^63",       is_power_of_two(TWO63) == 1);
+expect_true("pow2_max_is_not", is_power_of_two(MAXU) == 0);
+
+/* ---- shared helpers ----------------------------------------------------- */
+expect_eq("ceil_div_0_8",        h5_array_ceil_div(0UL, 8UL), 0UL);
+expect_eq("ceil_div_1_8",        h5_array_ceil_div(1UL, 8UL), 1UL);
+expect_eq("ceil_div_8_8",        h5_array_ceil_div(8UL, 8UL), 1UL);
+expect_eq("ceil_div_9_8",        h5_array_ceil_div(9UL, 8UL), 2UL);
+expect_eq("ceil_div_by_0",       h5_array_ceil_div(5UL, 0UL), 0UL);
+expect_eq("ceil_div_max_2",      h5_array_ceil_div(MAXU, 2UL), TWO63);
+expect_eq("ceil_div_max_max",    h5_array_ceil_div(MAXU, MAXU), 1UL);
+
+expect_eq("chunk_size_width_12_4", h5_array_chunk_size_width(12UL, 4UL), 4UL);
+expect_eq("chunk_size_width_16_8", h5_array_chunk_size_width(16UL, 8UL), 4UL);
+expect_eq("chunk_size_width_8_4",  h5_array_chunk_size_width(8UL, 4UL), 0UL);
+expect_eq("chunk_size_width_3_4",  h5_array_chunk_size_width(3UL, 4UL), 0UL);
+expect_eq("chunk_size_width_4_8",  h5_array_chunk_size_width(4UL, 8UL), 0UL);
+expect_eq("chunk_size_width_0_0",  h5_array_chunk_size_width(0UL, 0UL), 0UL);
+expect_eq("chunk_size_width_max_8",
+          h5_array_chunk_size_width(MAXU, 8UL), MAXU - 12UL);
+
+expect_eq("page_nelmts_0",    h5_array_page_nelmts(0UL), 0UL);
+expect_eq("page_nelmts_1",    h5_array_page_nelmts(1UL), 2UL);
+expect_eq("page_nelmts_10",   h5_array_page_nelmts(10UL), 1024UL);
+expect_eq("page_nelmts_63",   h5_array_page_nelmts(63UL), TWO63);
+expect_eq("page_nelmts_64",   h5_array_page_nelmts(64UL), 0UL);
+expect_eq("page_nelmts_255",  h5_array_page_nelmts(255UL), 0UL);
+expect_eq("page_nelmts_max",  h5_array_page_nelmts(MAXU), 0UL);
+
+expect_eq("page_init_size_0",   h5_array_page_init_size(0UL), 0UL);
+expect_eq("page_init_size_1",   h5_array_page_init_size(1UL), 1UL);
+expect_eq("page_init_size_8",   h5_array_page_init_size(8UL), 1UL);
+expect_eq("page_init_size_9",   h5_array_page_init_size(9UL), 2UL);
+expect_eq("page_init_size_max", h5_array_page_init_size(MAXU), 0x2000000000000000UL);
+
+/* ---- Fixed Array -------------------------------------------------------- */
+expect_eq("fa_npages_unpaged_bits0",  h5_fa_npages(100UL, 0UL), 0UL);
+expect_eq("fa_npages_fits_one_page",  h5_fa_npages(100UL, 1024UL), 0UL);
+expect_eq("fa_npages_exactly_page",   h5_fa_npages(1024UL, 1024UL), 0UL);
+expect_eq("fa_npages_page_plus_one",  h5_fa_npages(1025UL, 1024UL), 2UL);
+expect_eq("fa_npages_exact_multiple", h5_fa_npages(2048UL, 1024UL), 2UL);
+expect_eq("fa_npages_partial_last",   h5_fa_npages(3000UL, 1024UL), 3UL);
+expect_eq("fa_npages_max_big_page",   h5_fa_npages(MAXU, TWO63), 2UL);
+expect_eq("fa_npages_max_1024",       h5_fa_npages(MAXU, 1024UL), 0x40000000000000UL);
+
+expect_eq("fa_last_unpaged",          h5_fa_last_page_nelmts(100UL, 0UL), 100UL);
+expect_eq("fa_last_fits_one_page",    h5_fa_last_page_nelmts(100UL, 1024UL), 100UL);
+expect_eq("fa_last_exactly_page",     h5_fa_last_page_nelmts(1024UL, 1024UL), 1024UL);
+expect_eq("fa_last_page_plus_one",    h5_fa_last_page_nelmts(1025UL, 1024UL), 1UL);
+expect_eq("fa_last_exact_multiple",   h5_fa_last_page_nelmts(2048UL, 1024UL), 1024UL);
+expect_eq("fa_last_partial",          h5_fa_last_page_nelmts(3000UL, 1024UL), 952UL);
+expect_eq("fa_last_max_big_page",     h5_fa_last_page_nelmts(MAXU, TWO63), TWO63 - 1UL);
+expect_eq("fa_last_max_1024",         h5_fa_last_page_nelmts(MAXU, 1024UL), 1023UL);
+
+/* ---- Extensible Array --------------------------------------------------- */
+expect_eq("ea_arr_off_size_0",   h5_ea_arr_off_size(0UL), 0UL);
+expect_eq("ea_arr_off_size_1",   h5_ea_arr_off_size(1UL), 1UL);
+expect_eq("ea_arr_off_size_8",   h5_ea_arr_off_size(8UL), 1UL);
+expect_eq("ea_arr_off_size_9",   h5_ea_arr_off_size(9UL), 2UL);
+expect_eq("ea_arr_off_size_32",  h5_ea_arr_off_size(32UL), 4UL);
+expect_eq("ea_arr_off_size_64",  h5_ea_arr_off_size(64UL), 8UL);
+
+expect_eq("ea_nsblks_32_2",       h5_ea_nsblks(32UL, 2UL), 32UL);
+expect_eq("ea_nsblks_32_1",       h5_ea_nsblks(32UL, 1UL), 33UL);
+expect_eq("ea_nsblks_10_1024",    h5_ea_nsblks(10UL, 1024UL), 1UL);
+expect_eq("ea_nsblks_9_1024",     h5_ea_nsblks(9UL, 1024UL), 0UL);
+expect_eq("ea_nsblks_64_1",       h5_ea_nsblks(64UL, 1UL), 65UL);
+expect_eq("ea_nsblks_64_2^63",    h5_ea_nsblks(64UL, TWO63), 2UL);
+expect_eq("ea_nsblks_max_2",      h5_ea_nsblks(MAXU, 2UL), MAXU);
+expect_eq("ea_nsblks_max_1",      h5_ea_nsblks(MAXU, 1UL), MAXU);
+
+expect_eq("ea_iblk_nsblks_1",     h5_ea_iblk_nsblks(1UL), 0UL);
+expect_eq("ea_iblk_nsblks_2",     h5_ea_iblk_nsblks(2UL), 2UL);
+expect_eq("ea_iblk_nsblks_4",     h5_ea_iblk_nsblks(4UL), 4UL);
+expect_eq("ea_iblk_nsblks_16",    h5_ea_iblk_nsblks(16UL), 8UL);
+
+expect_eq("ea_ndblk_addrs_0",     h5_ea_ndblk_addrs(0UL), 0UL);
+expect_eq("ea_ndblk_addrs_1",     h5_ea_ndblk_addrs(1UL), 0UL);
+expect_eq("ea_ndblk_addrs_2",     h5_ea_ndblk_addrs(2UL), 2UL);
+expect_eq("ea_ndblk_addrs_4",     h5_ea_ndblk_addrs(4UL), 6UL);
+expect_eq("ea_ndblk_addrs_2^63",  h5_ea_ndblk_addrs(TWO63), MAXU - 1UL);
+expect_eq("ea_ndblk_addrs_2^63+1_saturates",
+          h5_ea_ndblk_addrs(TWO63 + 1UL), MAXU);
+expect_eq("ea_ndblk_addrs_max_saturates", h5_ea_ndblk_addrs(MAXU), MAXU);
+
+expect_eq("ea_nsblk_addrs_10_4",  h5_ea_nsblk_addrs(10UL, 4UL), 6UL);
+expect_eq("ea_nsblk_addrs_4_4",   h5_ea_nsblk_addrs(4UL, 4UL), 0UL);
+expect_eq("ea_nsblk_addrs_3_4",   h5_ea_nsblk_addrs(3UL, 4UL), 0UL);
+
+/* sblk_ndblks = 2^(u/2); dblk_factor = 2^((u+1)/2), for u = 0..10.  */
+var want_ndblks  = [1UL, 1UL, 2UL, 2UL, 4UL, 4UL, 8UL, 8UL, 16UL, 16UL, 32UL];
+var want_factor  = [1UL, 2UL, 2UL, 4UL, 4UL, 8UL, 8UL, 16UL, 16UL, 32UL, 32UL];
+var u = 0UL;
+while (u <= 10UL) {
+    expect_eq("ea_sblk_ndblks_u" + format("%u64d", u),
+              h5_ea_sblk_ndblks(u), want_ndblks[u]);
+    expect_eq("ea_sblk_dblk_factor_u" + format("%u64d", u),
+              h5_ea_sblk_dblk_factor(u), want_factor[u]);
+    expect_eq("ea_dblk_nelmts_min4_u" + format("%u64d", u),
+              h5_ea_dblk_nelmts(u, 4UL), want_factor[u] * 4UL);
+    u = u + 1UL;
+}
+
+/* Overflow boundaries of the shift counts.  */
+expect_eq("ea_sblk_ndblks_u126",   h5_ea_sblk_ndblks(126UL), TWO63);
+expect_eq("ea_sblk_ndblks_u127",   h5_ea_sblk_ndblks(127UL), TWO63);
+expect_eq("ea_sblk_ndblks_u128",   h5_ea_sblk_ndblks(128UL), 0UL);
+expect_eq("ea_sblk_ndblks_max",    h5_ea_sblk_ndblks(MAXU), 0UL);
+expect_eq("ea_sblk_dblk_factor_u125", h5_ea_sblk_dblk_factor(125UL), TWO63);
+expect_eq("ea_sblk_dblk_factor_u126", h5_ea_sblk_dblk_factor(126UL), TWO63);
+expect_eq("ea_sblk_dblk_factor_u127", h5_ea_sblk_dblk_factor(127UL), 0UL);
+expect_eq("ea_sblk_dblk_factor_max",  h5_ea_sblk_dblk_factor(MAXU), 0UL);
+
+expect_eq("ea_dblk_nelmts_u125_min1", h5_ea_dblk_nelmts(125UL, 1UL), TWO63);
+expect_eq("ea_dblk_nelmts_u125_min2_overflows",
+          h5_ea_dblk_nelmts(125UL, 2UL), 0UL);
+expect_eq("ea_dblk_nelmts_u127_min1", h5_ea_dblk_nelmts(127UL, 1UL), 0UL);
+expect_eq("ea_dblk_nelmts_min0",      h5_ea_dblk_nelmts(3UL, 0UL), 0UL);
+
+expect_eq("ea_dblk_npages_4096_1024", h5_ea_dblk_npages(4096UL, 1024UL), 4UL);
+expect_eq("ea_dblk_npages_exactly_page", h5_ea_dblk_npages(1024UL, 1024UL), 0UL);
+expect_eq("ea_dblk_npages_unpaged",   h5_ea_dblk_npages(100UL, 0UL), 0UL);
+expect_eq("ea_dblk_npages_2048_64",   h5_ea_dblk_npages(2048UL, 64UL), 32UL);
+expect_eq("ea_dblk_npages_remainder_truncates",
+          h5_ea_dblk_npages(1000UL, 64UL), 15UL);
+
+expect_eq("ea_total_page_init_0",        h5_ea_total_page_init_size(0UL, 5UL), 0UL);
+expect_eq("ea_total_page_init_4_3",      h5_ea_total_page_init_size(4UL, 3UL), 12UL);
+expect_eq("ea_total_page_init_fits",
+          h5_ea_total_page_init_size(0x100000000UL, 0xffffffffUL),
+          0xffffffff00000000UL);
+expect_eq("ea_total_page_init_saturates",
+          h5_ea_total_page_init_size(0x100000000UL, 0x100000000UL), MAXU);
+expect_eq("ea_total_page_init_max_max",
+          h5_ea_total_page_init_size(MAXU, MAXU), MAXU);
+
+/* ---- Agreement with the interactive globals ------------------------------ */
+set_global_sizeof_offsets(4UB);
+set_global_sizeof_lengths(4UB);
+
+/* Fixed Array: 1024-element pages.  */
+set_fa_client_id(1UB);
+set_fa_raw_elmt_size(12UB);
+expect_eq("fa_global_chunk_size_len",
+          global_fa_chunk_size_len as uint<64>,
+          h5_array_chunk_size_width(12UL, 4UL));
+set_fa_max_dblk_page_nelmts_bits(10UB);
+
+set_fa_nelmts(3000UL);
+expect_eq("fa_global_npages_3000",   global_fa_npages, h5_fa_npages(3000UL, 1024UL));
+expect_eq("fa_global_last_3000",
+          global_fa_last_page_nelmts, h5_fa_last_page_nelmts(3000UL, 1024UL));
+expect_eq("fa_global_init_size_3000",
+          global_fa_dblk_page_init_size, h5_array_page_init_size(3UL));
+expect_eq("fa_global_page_nelmts_3000", global_fa_dblk_page_nelmts, 1024UL);
+expect_eq("fa_global_npages_3000_value", global_fa_npages, 3UL);
+expect_eq("fa_global_last_3000_value",   global_fa_last_page_nelmts, 952UL);
+
+set_fa_nelmts(1000UL);
+expect_eq("fa_global_npages_unpaged",   global_fa_npages, 0UL);
+expect_eq("fa_global_last_unpaged",     global_fa_last_page_nelmts, 1000UL);
+expect_eq("fa_global_init_unpaged",     global_fa_dblk_page_init_size, 0UL);
+
+set_fa_nelmts(2048UL);
+expect_eq("fa_global_npages_exact",     global_fa_npages, 2UL);
+expect_eq("fa_global_last_exact",       global_fa_last_page_nelmts, 1024UL);
+
+set_fa_max_dblk_page_nelmts_bits(0UB);
+set_fa_nelmts(3000UL);
+expect_eq("fa_global_npages_bits0",     global_fa_npages, 0UL);
+expect_eq("fa_global_page_nelmts_bits0", global_fa_dblk_page_nelmts, 3000UL);
+expect_eq("fa_global_last_bits0",       global_fa_last_page_nelmts, 3000UL);
+
+/* Extensible Array: header fields in on-disk order.  */
+set_ea_client_id(1UB);
+set_ea_raw_elmt_size(12UB);
+expect_eq("ea_global_chunk_size_len",
+          global_ea_chunk_size_len as uint<64>,
+          h5_array_chunk_size_width(12UL, 4UL));
+set_ea_max_nelmts_bits(32UB);
+set_ea_idx_blk_elmts(2UB);
+set_ea_data_blk_min_elmts(2UB);
+set_ea_sup_blk_min_data_ptrs(4UB);
+set_ea_max_dblk_page_nelmts_bits(6UB);
+
+expect_eq("ea_global_arr_off_size",
+          global_ea_arr_off_size as uint<64>, h5_ea_arr_off_size(32UL));
+expect_eq("ea_global_nsblks",     global_ea_nsblks, h5_ea_nsblks(32UL, 2UL));
+expect_eq("ea_global_iblk_nsblks", global_ea_iblk_nsblks, h5_ea_iblk_nsblks(4UL));
+expect_eq("ea_global_ndblk_addrs", global_ea_ndblk_addrs, h5_ea_ndblk_addrs(4UL));
+expect_eq("ea_global_nsblk_addrs",
+          global_ea_nsblk_addrs, h5_ea_nsblk_addrs(32UL, 4UL));
+expect_eq("ea_global_dblk_page_nelmts", global_ea_dblk_page_nelmts, 64UL);
+expect_eq("ea_global_nsblks_value",     global_ea_nsblks, 32UL);
+expect_eq("ea_global_nsblk_addrs_value", global_ea_nsblk_addrs, 28UL);
+
+var k = 0UL;
+while (k <= 20UL) {
+    set_ea_sblock_idx(k);
+    var nd = h5_ea_sblk_ndblks(k);
+    var ne = h5_ea_dblk_nelmts(k, 2UL);
+    var np = h5_ea_dblk_npages(ne, 64UL);
+    var pi = h5_array_page_init_size(np);
+    var ks = format("%u64d", k);
+    expect_eq("ea_global_idx_u" + ks,      global_ea_sblk_idx, k);
+    expect_eq("ea_global_ndblks_u" + ks,   global_ea_sblk_ndblks, nd);
+    expect_eq("ea_global_dblk_nelmts_u" + ks, global_ea_sblk_dblk_nelmts, ne);
+    expect_eq("ea_global_dblk_npages_u" + ks, global_ea_sblk_dblk_npages, np);
+    expect_eq("ea_global_page_init_u" + ks,   global_ea_sblk_dblk_page_init_size, pi);
+    expect_eq("ea_global_total_init_u" + ks,
+              global_ea_sblk_total_page_init_size,
+              h5_ea_total_page_init_size(nd, pi));
+    k = k + 1UL;
+}
+
+/* Hand-computed anchor so the loop above cannot agree with a wrong formula:
+ * u = 12 -> 64 data blocks of 2^6 * 2 = 128 elements = 2 pages, 1 byte each. */
+set_ea_sblock_idx(12UL);
+expect_eq("ea_global_anchor_ndblks",    global_ea_sblk_ndblks, 64UL);
+expect_eq("ea_global_anchor_nelmts",    global_ea_sblk_dblk_nelmts, 128UL);
+expect_eq("ea_global_anchor_npages",    global_ea_sblk_dblk_npages, 2UL);
+expect_eq("ea_global_anchor_page_init", global_ea_sblk_dblk_page_init_size, 1UL);
+expect_eq("ea_global_anchor_total",     global_ea_sblk_total_page_init_size, 64UL);
+
+set_ea_dblock(4096UL);
+expect_eq("ea_global_dblock_npages", global_ea_dblk_npages, 64UL);
+set_ea_dblock(64UL);
+expect_eq("ea_global_dblock_unpaged", global_ea_dblk_npages, 0UL);
+
+if (failures != 0) {
+    printf("UNIT ARRAY GEOMETRY: %i32d failure(s)\n", failures);
+    exit(1);
+}
+printf("UNIT ARRAY GEOMETRY: all passed\n");
