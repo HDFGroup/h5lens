@@ -469,6 +469,16 @@ if(POKE_EXECUTABLE)
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
     add_test(
+        NAME pickle_stab_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_stab.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(pickle_stab_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
+    add_test(
         NAME pickle_fsm_regression
         COMMAND "${POKE_EXECUTABLE}" --quiet -L
                 "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_fsm.pk"

@@ -57,7 +57,7 @@ Symbol table entry. Appears in the version 0/1 superblock root group entry and i
 <table class="format-layout">
   <thead><tr><th>byte</th><th>byte</th><th>byte</th><th>byte</th></tr></thead>
   <tbody>
-    <tr><td colspan="4">Link Name Offset<sup>O</sup></td></tr>
+    <tr><td colspan="4">Link Name Offset<sup>L</sup></td></tr>
     <tr><td colspan="4">Object Header Address<sup>O</sup></td></tr>
     <tr><td colspan="4">Cache Type</td></tr>
     <tr><td colspan="4">Reserved</td></tr>
@@ -65,7 +65,7 @@ Symbol table entry. Appears in the version 0/1 superblock root group entry and i
   </tbody>
 </table>
 
-`O` is the size of offsets.
+`L` is the size of lengths; `O` is the size of offsets. Each entry occupies `L + O + 24` bytes, regardless of cache type.
 
 **Fields: Symbol Table Entry**
 
@@ -76,12 +76,13 @@ Symbol table entry. Appears in the version 0/1 superblock root group entry and i
 | Cache Type | `cache_type` | Indicates what is cached in the scratch-pad space. 0 = no cache; 1 = group (B-tree address and heap address are cached); 2 = symbolic link (soft-link target offset is cached). Values 3 and above are reserved. |
 | Reserved | `res` | Reserved. Must be zero. |
 | Scratch Pad | `scratch_pad` | 16-byte scratch-pad area. Interpretation is determined by `cache_type`. See variants below. |
+| Scratch Padding | `scratch_padding` | Unused bytes after the cached fields, up to the end of the 16-byte scratch pad. |
 
 ### Object Info
 
 Pickle union arm: `obj_info`.
 
-Present when `cache_type == 1`. Caches the group's B-tree and local heap addresses so that the symbol table can be traversed without first mapping the object header.
+Present when `cache_type == 1`. Caches the group's B-tree and local heap addresses so that the symbol table can be traversed without first mapping the object header. This variant is only representable for `O <= 8`: the two addresses must fit in 16 bytes.
 
 **Fields: Object Info**
 
@@ -94,7 +95,7 @@ Present when `cache_type == 1`. Caches the group's B-tree and local heap address
 
 Pickle union arm: `slink`.
 
-Present when `cache_type == 2`. Stores the byte offset of the symbolic-link target string within the local heap.
+Present when `cache_type == 2`. The first four bytes store the offset of the target string within the local heap; 12 bytes are unused.
 
 ### Pad
 

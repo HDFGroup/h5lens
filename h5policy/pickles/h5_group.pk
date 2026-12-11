@@ -267,6 +267,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                           string parent_path, uint<64> obj_depth) H5WalkContext:
 {
     var o = global_sizeof_offsets as uint<64>;
+    var l = global_sizeof_lengths as uint<64>;
     var file_size = h5policy_ceiling(ios);
 
     if (!h5policy_mark_visited_btree(snod_addr))
@@ -312,7 +313,9 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
         h5policy_emit_error("H5_CORRUPT_BTREE_NODE_ENTRY_COUNT",
                             "corrupt", snod_addr#B, parent_path,
                             "symbol table node uses more entries than its superblock K permits");
-    var ent_size = (2UL * o) + 24UL;
+    /* name offset (L) + object header address (O) + cache type (4) +
+       reserved (4) + 16-byte scratch pad.  Offsets and lengths may differ. */
+    var ent_size = l + o + 24UL;
     var body = h5policy_checked_mul_u64(snod_capacity, ent_size, 0xffffffffffffffffUL,
                                         "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
                                         snod_addr#B, parent_path,
@@ -336,7 +339,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                entries; symbolic links do not point at object headers.  */
             var eoff = snod_addr + 8UL + (i * ent_size);
             var cache_type = h5policy_msg_u64_at(ios, profile,
-                                                 eoff#B + (2UL * o)#B, 4UL);
+                                                 eoff#B + (l + o)#B, 4UL);
             /* Valid cache types are 0 (none), 1 (cached group B-tree/heap) and
                2 (symbolic link).  libhdf5 rejects anything else with "unknown
                symbol table entry cache type".  */
@@ -360,7 +363,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                it, because the empty name sat behind the cache-type gate.
                Only the ENQUEUE is a property of having an object header, so only
                the enqueue stays gated below.  */
-            var name_off = h5policy_msg_u64_at(ios, profile, eoff#B, o);
+            var name_off = h5policy_msg_u64_at(ios, profile, eoff#B, l);
             var entry_name = "";
             if (name_off >= h5policy_heap_data_seg_size)
                 h5policy_emit_error("H5_CORRUPT_HEAP_OFFSET_OUT_OF_BOUNDS",
@@ -378,7 +381,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
 
             if (cache_type != 2UL)   /* 2 = symbolic (soft) link: no object header */
                 {
-                    var ohdr_raw = h5policy_msg_bytes(ios, profile, eoff#B + o#B, o);
+                    var ohdr_raw = h5policy_msg_bytes(ios, profile, eoff#B + l#B, o);
                     var ohdr_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(ohdr_raw));
 
                     if (!h5policy_msg_addr_is_undef(ohdr_raw))
@@ -403,7 +406,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                        the names, and the entry's scratch pad names it: a 4-byte
                        little-endian offset (H5Gent.c:155, UINT32DECODE into
                        cache.slink.lval_offset) at the start of the 16-byte
-                       scratch field, so 2*o + 8 into the entry.
+                       scratch field, so l + o + 8 into the entry.
 
                        libhdf5 resolves it through the same H5HL_offset_into as
                        the name (H5Gent.c:391), whose bound at H5HL.c:391 is a
@@ -420,7 +423,7 @@ fun h5policy_walk_snod = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                        (H5Gent.c:395-396).  An empty soft-link target is a
                        dangling link, which libhdf5 accepts, so demanding a
                        non-empty value here would be a false positive.  */
-                    var lval_scratch = eoff + (2UL * o) + 8UL;
+                    var lval_scratch = eoff + l + o + 8UL;
                     var lval_off = h5policy_msg_u64_at(ios, profile,
                                                        lval_scratch#B, 4UL);
                     if (lval_off >= h5policy_heap_data_seg_size)
