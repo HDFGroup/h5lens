@@ -1141,11 +1141,10 @@ fun h5explain_explain_fsse = void:
     s._print;
 
     printf("\nWhy it matters:\n");
-    printf("  Each section's size and address come straight off disk. libhdf5 uses\n");
-    printf("  the size to index the manager's bin array and the address as a file\n");
-    printf("  offset, so both must be validated: h5policy checks the extent lies in\n");
-    printf("  the file (control.fsm_section_extent) and that the size stays within the\n");
-    printf("  bin range (control.fsm_section_bin_range).\n\n");
+    printf("  File-client section addresses locate free bytes in the file. Fractal\n");
+    printf("  heap section offsets locate space within that heap; applying the file\n");
+    printf("  base to them would point to the wrong place. A first-row record also\n");
+    printf("  identifies its indirect block and the range of empty blocks.\n\n");
 
     printf("Next:\n");
     printf("  go (fspace_hdr_addr#B)     return to the owning FSHD header\n");
