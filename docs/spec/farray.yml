@@ -42,8 +42,18 @@ intro: |
   | 0  | H5FA_CLS_CHUNK_ID     | `sizeof_offsets`-byte chunk file address                |
   | 1  | H5FA_CLS_FILT_CHUNK_ID| chunk address + filtered size + 4-byte filter mask     |
 
-  Use `print_fa(addr#B)` to map the header, print it, and recursively
-  print the data block and all pages.
+  **Sparse arrays:** the page-initialisation bitmask is stored most
+  significant bit first within each byte: page 0 is bit `0x80` of byte 0,
+  page 7 is bit `0x01`, page 8 is bit `0x80` of byte 1.  A page whose bit is
+  clear was never written; its bytes are not chunk records.  Every page slot
+  is still allocated, so page *i* lies at (end of prefix) + *i* × (full page
+  size) whether or not earlier pages are initialised.  The last page is short
+  (`global_fa_last_page_nelmts` elements).
+
+  Use `print_fa(addr#B)` to map the header, print it, and print the data
+  block and every initialised page at its physical offset.  Uninitialised
+  pages are reported and skipped.  An undefined data block address
+  (HADDR_UNDEF) prints as an empty array.
 
   The decoder verifies the lookup3 checksum on the header, each data-block
   prefix, and every data-block page.
@@ -193,8 +203,9 @@ types:
       page_init_flags:
         desc: >-
           Page-initialisation bitmask (`global_fa_dblk_page_init_size`
-          bytes = ⌈npages / 8⌉). Bit i is set when page i has been
-          written to disk.
+          bytes = ⌈npages / 8⌉), most significant bit first within each
+          byte: page i is bit `0x80 >> (i % 8)` of byte ⌊i / 8⌋. The bit
+          is set when page i has been written to disk.
       chksum:
         desc: "Jenkins lookup3 checksum of all bytes from `signature` through `page_init_flags`."
 

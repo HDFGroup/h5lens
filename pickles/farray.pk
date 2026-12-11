@@ -33,11 +33,8 @@
  *
  * Quick start:
  *
- *   print_fa(<addr>#B);               <- maps the Fixed Array header at the given file 
- *                                        offset, prints it, then maps an prints the
- *                                        (global_fa_npages > 0) all data block pages are 
- *                                        printed in order immediately after the data 
- *                                        block prefix.
+ *   print_fa(<addr>#B);               <- prints the header, the data block if present,
+ *                                        and only its initialized pages.
  *
  *   OR <- you can do it manually:   
  *
@@ -425,13 +422,27 @@ type fa_dblock = union {
     }
 };
 
+/* Is page P flagged initialised in the prefix bitmap?  libhdf5 stores the
+ * bitmap MSB first within each byte (H5VM_bit_get): page 0 is bit 0x80 of
+ * byte 0.  An index past the bitmap reads as uninitialised.               */
+fun fa_page_initialized = (byte[] flags, uint<64> page) int:
+{
+    if (page / 8UL >= flags'length as uint<64>)
+        return 0;
+    return (((flags[page / 8UL] as uint<64>) & (0x80UL .>> (page % 8UL))) != 0UL)
+           ? 1 : 0;
+};
+
 /* ----------------------------------------------------------------------- *
  * print_fa -- convenience wrapper
  *
  * Maps the Fixed Array header at the given file offset, prints it, then
  * maps and prints the data block.  For paged data blocks
- * (global_fa_npages > 0) all data block pages are printed in order
- * immediately after the data block prefix.
+ * (global_fa_npages > 0) only pages whose bit is set in the page-init bitmap
+ * (MSB first within each byte) are mapped and printed; each page sits at its
+ * physical slot, prefix end + index * full page size, whether or not earlier
+ * pages are initialised.  Uninitialised pages are reported and skipped.
+ * The last page is short (global_fa_last_page_nelmts elements).
  *
  * Usage:
  *   print_fa(<addr>#B);
@@ -441,18 +452,35 @@ fun print_fa = (offset<uint<64>,B> off) void:
 {
     var hdr = fa_hdr @ off;
     hdr._print;
+    if (is_undef_bytes(hdr.dblk_addr_raw)) {
+        printf("(data block undefined; array is empty)\n");
+        return;
+    }
     var db = fa_dblock @ bytes_to_off(hdr.dblk_addr_raw);
     db._print;
     if (global_fa_npages > 0UL) {
-        var pg_off = (db.paged'offset + db.paged'size) as offset<uint<64>,B>;
+        /* Every page slot is allocated, initialised or not, so a page's file
+         * offset is fixed by its index: prefix end + index * full page size.
+         * It must not be derived from the previously mapped page.  */
+        var pages_base = ((db.paged'offset + db.paged'size) as offset<uint<64>,B>) /#B;
+        var full_page_bytes = global_fa_dblk_page_nelmts
+                              * (global_fa_raw_elmt_size as uint<64>) + 4UL;
         var i = 0UL;
         while (i < global_fa_npages) {
-            printf("--- fa_dblk_page %u64d ---\n", i);
-            if (i == global_fa_npages - 1UL)
-                set_fa_page_nelmts(global_fa_last_page_nelmts);
-            var pg = fa_dblk_page @ pg_off;
-            pg._print;
-            pg_off = (pg'offset + pg'size) as offset<uint<64>,B>;
+            var pg_off = ((pages_base + i * full_page_bytes)#B)
+                         as offset<uint<64>,B>;
+            if (!fa_page_initialized(db.paged.page_init_flags, i)) {
+                printf("--- page %u64d uninitialized, skipped (offset=%u64d) ---\n",
+                       i, pg_off/#B);
+            } else {
+                printf("--- fa_dblk_page %u64d ---\n", i);
+                if (i == global_fa_npages - 1UL)
+                    set_fa_page_nelmts(global_fa_last_page_nelmts);
+                else
+                    reset_fa_page_nelmts;
+                var pg = fa_dblk_page @ pg_off;
+                pg._print;
+            }
             i = i + 1UL;
         }
         reset_fa_page_nelmts;

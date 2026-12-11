@@ -292,6 +292,24 @@ type eadb_element = union {
     eadb_chunk_elem      testing: (global_ea_client_id == 2UB);
 };
 
+fun ea_print_element = (uint<64> i, eadb_element elem) void:
+{
+    if (global_ea_client_id == 0UB) {
+        var e = elem.non_filtered;
+        printf("  elements[%u64d]: addr=%u64d\n",
+               i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)));
+    } else if (global_ea_client_id == 2UB) {
+        var e = elem.testing;
+        printf("  elements[%u64d]: addr=%u64d\n",
+               i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)));
+    } else {
+        var e = elem.filtered;
+        printf("  elements[%u64d]: addr=%u64d chunk_size_raw=%u64d filter_mask=0x%u32x\n",
+               i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)),
+               bytes_to_u64_le(e.chunk_size_raw), e.filter_mask);
+    }
+};
+
 /* ----------------------------------------------------------------------- *
  * Extensible Array Header  (signature "EAHD")
  *
@@ -403,18 +421,7 @@ type ea_iblock = struct {
         /* Direct elements                                                  */
         var i = 0UL;
         while (i < global_ea_idx_blk_elmts as uint<64>) {
-            if (global_ea_client_id == 0UB || global_ea_client_id == 2UB) {
-                var e = eadb_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)));
-            } else {
-                var e = eadb_filt_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d chunk_size_raw=%u64d filter_mask=0x%u32x\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)),
-                       bytes_to_u64_le(e.chunk_size_raw), e.filter_mask);
-            }
+            ea_print_element(i, elements[i]);
             i = i + 1UL;
         }
         /* Direct data block addresses, annotated by sblk group             */
@@ -539,18 +546,7 @@ type eadb_nopaged = struct {
         printf("  block_off=%u64d\n",  bytes_to_u64_le(block_off_raw));
         var i = 0UL;
         while (i < global_ea_dblk_nelmts) {
-            if (global_ea_client_id == 0UB || global_ea_client_id == 2UB) {
-                var e = eadb_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)));
-            } else {
-                var e = eadb_filt_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d chunk_size_raw=%u64d filter_mask=0x%u32x\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)),
-                       bytes_to_u64_le(e.chunk_size_raw), e.filter_mask);
-            }
+            ea_print_element(i, elements[i]);
             i = i + 1UL;
         }
         printf("  chksum=%u32d\n", chksum);
@@ -615,18 +611,7 @@ type ea_dblk_page = struct {
         printf("ea_dblk_page {\n");
         var i = 0UL;
         while (i < global_ea_dblk_page_nelmts) {
-            if (global_ea_client_id == 0UB || global_ea_client_id == 2UB) {
-                var e = eadb_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)));
-            } else {
-                var e = eadb_filt_chunk_elem @
-                        (elements[i]'offset as offset<uint<64>,B>);
-                printf("  elements[%u64d]: addr=%u64d chunk_size_raw=%u64d filter_mask=0x%u32x\n",
-                       i, hdf5_addr_to_file_u64(bytes_to_u64_le(e.addr_raw)),
-                       bytes_to_u64_le(e.chunk_size_raw), e.filter_mask);
-            }
+            ea_print_element(i, elements[i]);
             i = i + 1UL;
         }
         printf("  chksum=%u32d\n", chksum);
@@ -635,25 +620,66 @@ type ea_dblk_page = struct {
 };
 
 /* ----------------------------------------------------------------------- *
- * print_ea_dblock_at -- map and print a data block (and its pages if paged)
+ * ea_page_initialized -- is page P of one data block flagged initialised?
  *
- * off:    file offset of the data block
- * nelmts: number of elements in this data block
+ * flags:    the owning secondary block's whole page-init bitmap.
+ * base:     bit index in flags of this data block's page 0, k * npages for
+ *           data block k.  The bitmap is a dense bit string; only its total
+ *           size is rounded per block (ndblks * ceil(npages / 8) bytes).
+ * Bit i is bit 0x80 >> (i % 8) of byte i / 8 (MSB first, H5VM_bit_get).  A
+ * bit outside the bitmap reads as uninitialised.
  * ----------------------------------------------------------------------- */
 
-fun print_ea_dblock_at = (offset<uint<64>,B> off, uint<64> nelmts) void:
+fun ea_page_initialized = (byte[] flags, uint<64> base, uint<64> page) int:
+{
+    var bit = base + page;
+    var idx = bit / 8UL;
+    if (idx >= flags'length as uint<64>)
+        return 0;
+    return (((flags[idx] as uint<64>) & (0x80UL .>> (bit % 8UL))) != 0UL)
+           ? 1 : 0;
+};
+
+/* ----------------------------------------------------------------------- *
+ * print_ea_dblock_at -- map and print a data block (and its initialised
+ * pages if paged)
+ *
+ * off:       file offset of the data block
+ * nelmts:    number of elements in this data block
+ * flags:     page-init bitmap of the owning secondary block
+ * flags_base: bit index of this block's page 0 within flags
+ * has_flags: 1 when a bitmap exists for this block.  Data blocks addressed
+ *            straight from the index block have none, so every page is
+ *            printed and nothing can be classified as uninitialised.
+ *
+ * Every page slot is allocated, so page p lives at prefix end + p * page
+ * size regardless of which earlier pages are initialised.  All pages hold
+ * global_ea_dblk_page_nelmts elements.
+ * ----------------------------------------------------------------------- */
+
+fun print_ea_dblock_at = (offset<uint<64>,B> off, uint<64> nelmts,
+                          byte[] flags, uint<64> flags_base,
+                          int has_flags) void:
 {
     set_ea_dblock(nelmts);
     var db = ea_dblock @ off;
     db._print;
     if (global_ea_dblk_npages > 0UL) {
-        var pg_off = (db.paged'offset + db.paged'size) as offset<uint<64>,B>;
+        var pages_base = ((db.paged'offset + db.paged'size) as offset<uint<64>,B>) /#B;
+        var page_size = global_ea_dblk_page_nelmts
+                        * (global_ea_raw_elmt_size as uint<64>) + 4UL;
         var p = 0UL;
         while (p < global_ea_dblk_npages) {
-            printf("--- ea_dblk_page %u64d ---\n", p);
-            var pg = ea_dblk_page @ pg_off;
-            pg._print;
-            pg_off = (pg'offset + pg'size) as offset<uint<64>,B>;
+            var pg_off = ((pages_base + p * page_size)#B)
+                         as offset<uint<64>,B>;
+            if (has_flags && !ea_page_initialized(flags, flags_base, p)) {
+                printf("--- page %u64d uninitialized, skipped (offset=%u64d) ---\n",
+                       p, pg_off/#B);
+            } else {
+                printf("--- ea_dblk_page %u64d ---\n", p);
+                var pg = unmap(ea_dblk_page @ pg_off);
+                pg._print;
+            }
             p = p + 1UL;
         }
     }
@@ -677,6 +703,10 @@ fun print_ea = (offset<uint<64>,B> off) void:
     hdr._print;
 
     /* --- Index block ---------------------------------------------------- */
+    if (is_undef_bytes(hdr.idx_blk_addr_raw)) {
+        printf("(index block undefined; array is empty)\n");
+        return;
+    }
     var ib = ea_iblock @ bytes_to_off(hdr.idx_blk_addr_raw);
     ib._print;
 
@@ -695,7 +725,7 @@ fun print_ea = (offset<uint<64>,B> off) void:
                        u, j, sblk_dblk_nelmts);
                 print_ea_dblock_at(
                     bytes_to_off(ib.dblk_addrs[dblk_idx]),
-                    sblk_dblk_nelmts);
+                    sblk_dblk_nelmts, [0UB], 0UL, 0);
             }
             dblk_idx = dblk_idx + 1UL;
             j = j + 1UL;
@@ -710,7 +740,7 @@ fun print_ea = (offset<uint<64>,B> off) void:
             var sblk_grp = global_ea_iblk_nsblks + s;
             printf("--- ea_sblock (sblk_grp=%u64d) ---\n", sblk_grp);
             set_ea_sblock_idx(sblk_grp);
-            var sb = ea_sblock @ bytes_to_off(ib.sblk_addrs[s]);
+            var sb = unmap(ea_sblock @ bytes_to_off(ib.sblk_addrs[s]));
             sb._print;
 
             /* Data blocks within this secondary block                          */
@@ -721,7 +751,9 @@ fun print_ea = (offset<uint<64>,B> off) void:
                            sblk_grp, k, global_ea_sblk_dblk_nelmts);
                     print_ea_dblock_at(
                         bytes_to_off(sb.dblk_addrs[k]),
-                        global_ea_sblk_dblk_nelmts);
+                        global_ea_sblk_dblk_nelmts,
+                        sb.page_init_flags,
+                        k * global_ea_sblk_dblk_npages, 1);
                 }
                 k = k + 1UL;
             }
