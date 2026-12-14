@@ -203,7 +203,11 @@ is left implicit.
 **In scope.** Every action by which a *well-formed* HDF5 file, read with default
 settings, causes the library to cross a trust boundary — open another file,
 reach a filesystem path, or load and run external code — during normal
-operation. These are the actions inventoried in Section 2.2.
+operation. It also covers one action the file does not choose but the policy
+still controls: opening the file through a VOL connector or VFD loaded as a
+plugin. The application or its environment selects such a plugin; the policy
+decides whether this file may be opened through it. These are the actions
+inventoried in Section 2.2.
 
 **Out of scope** (deliberately excluded; several recur in Further
 considerations):
@@ -245,10 +249,11 @@ considerations):
 The inventory sorts the actions into two families. A **file-reference action**
 is one where the file names another file or path and the library opens it:
 external storage, a VDS source, an external-link target, or a multi/family
-member file. A **code-execution action** is one where the file causes the
-library to load and run code: a non-core filter, a VOL connector plugin, or a
-VFD plugin. The two families need different controls, as the table's Control
-column and the notes below it show.
+member file. A **code-execution action** is one where the library runs code that is not part
+of it: a non-core filter, which the file names, or a VOL connector or VFD loaded
+as a plugin, which the application or its environment selects and which then
+handles the file's bytes. The two families need different controls, as the
+table's Control column and the notes below it show.
 
 | Action | Family | Control | Current default | Proposed default (nothing declared) |
 |---|---|---|---|---|
@@ -257,14 +262,22 @@ column and the notes below it show.
 | External link traversal | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Multi / family VFD member open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
-| Dynamic VOL connector plugin load | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
-| Dynamic VFD plugin load | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
+| Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
+| Use of a VFD loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
 
 Three things the table makes explicit:
 
-- **The current default is identical on every row** — *allow, because the file
-  is valid.* That uniform column is exactly the validity-equals-authorization
-  conflation Section 1 identifies.
+- **The current default is the same on every row the file triggers** — *allow,
+  because the file is valid.* That column is exactly the
+  validity-equals-authorization conflation Section 1 identifies.
+- **The VOL connector and VFD plugin rows differ:** the file never chooses these
+  plugins; the application or its environment does, for example through
+  `HDF5_VOL_CONNECTOR` or `HDF5_DRIVER` (Section 4.1). They are in the inventory
+  because that choice applies to every file the program opens, untrusted ones
+  included, and the plugin then handles the file's bytes; a non-native VOL
+  connector even replaces the layer the other gates live in. The policy lets an
+  application keep an untrusted file off third-party connector and driver code,
+  whatever the environment selected.
 - **The proposed default is the behavior when the application declares
   nothing.** The policy profiles (Section 3) adjust these, within the invariant
   that a denied action always fails safe and visibly (Section 1.3, requirements
@@ -399,13 +412,18 @@ configuration of an open file.
 already open, HDF5 may share one underlying file state between the opens, and the
 policy lives in that shared state. The rule is fail-safe and simple: a reopen
 must declare the **same policy** as the one already in force, and a conflicting
-request **fails with a clear error** before the reopen proceeds (Section 4.1).
+request **fails with a clear error** before the reopen joins the shared state
+(Section 4.1).
 This prevents a later, more permissive
 open from bypassing the policy already applied, and avoids a later open silently
 changing the rules for an earlier one. `H5Fget_access_plist` reports the policy
 in force. (Two opens count as "the same file" exactly when the library already
 shares one file state between them; the rule applies whenever that sharing
-happens.)
+happens.) Two policies are the same when their values are equal field by field,
+compared after each is resolved at open, so a reopen with no policy set matches
+a file opened under the library default (Section 3.3). An allowed prefix is the
+one field compared differently: the two opens must resolve it to the same
+directory, whatever the prefix text (Section 3.4).
 Example [A.5.1](#ex-a51) shows the rule, and Example [A.2.5](#ex-a25) shows how to inspect a file
 under one policy and then reopen it under another.
 
@@ -430,16 +448,36 @@ same underlying value — a profile is just a named preset of it.
 
 ```c
 typedef enum {
-    H5_POLICY_LEGACY   = 0,  /* allow all, unconfined (the default) */
+    H5_POLICY_LEGACY   = 0,  /* allow all, unconfined (the default today) */
     H5_POLICY_CONFINED = 1,  /* file-reference allowed under an app-supplied root; plugins denied */
     H5_POLICY_STRICT   = 2,  /* deny all */
-    H5_POLICY_CUSTOM   = 3   /* a custom value set via H5Pset_policy_value */
+    H5_POLICY_CUSTOM   = 3,  /* a custom value set via H5Pset_policy_value */
+    H5_POLICY_UNSET    = 4   /* not set: opens with legacy's values today */
 } H5_policy_profile_t;
 ```
 
-A freshly created FAPL contains `H5_POLICY_LEGACY`, preserving current behavior.
-`H5_POLICY_CUSTOM` is an output marker: the getter reports it after a custom value
-is set, but it cannot be set by name, because it has no single value.
+A freshly created FAPL has **no policy set**: `H5Pget_policy_profile` reports
+`H5_POLICY_UNSET`, and at open the policy resolves to the library default, today
+`legacy`, preserving current behavior.
+
+For such a FAPL, `H5Pget_policy_value` returns the library default's value,
+today `legacy`'s: all seven `allow_*` fields set to 1 and `allowed_path_prefix`
+`NULL`. It fills in that value, rather than leaving the fields empty, because
+the value getter always reports the policy that applies at open (see "Setting
+and querying" below), and for an unset FAPL that is the library default. Empty
+fields would also mislead: a value left at zero reads as `strict`'s, deny
+everything, the opposite of what the file gets. The two getters answer different
+questions: the profile getter says whether a policy was chosen, and the value
+getter says what applies. If a later release changes the library default, the
+value getter returns the new default's value.
+
+"No policy set" is kept distinct from an explicit `legacy`, because the two
+differ where one FAPL's policy is compared with another's, as on an
+external-link FAPL (Section 3.4). `H5Pset_policy_profile(fapl, H5_POLICY_UNSET,
+NULL)` clears a policy back to "not set". An open file always has a resolved
+policy, so `H5Fget_access_plist` never reports `H5_POLICY_UNSET`.
+`H5_POLICY_CUSTOM` is an output marker: the getter reports it after a custom
+value is set, but it cannot be set by name, because it has no single value.
 
 **Setting a profile by name.** `H5Pset_policy_profile` takes the profile and a
 root. Only `confined` uses the root:
@@ -453,12 +491,12 @@ For `confined` the root is required: the call fails if the root is `NULL`, empty
 or not an absolute path, because a name alone cannot say where to confine. It
 also fails if the root lies on the deny list (`/proc`, `/sys`, `/dev`;
 Section 3.4), because no reference under such a root could ever be read. For
-`legacy` and `strict` the root must be `NULL`. `H5_POLICY_CUSTOM` is rejected,
-because a custom policy is set by value. The root is checked again when the
-policy is resolved at open (Section 4.1). A `confined` policy therefore always
-has a root: the library never treats a missing root as unconfined. The setter
-accepts the three presets today; a profile added in a later release is set the
-same way, without a new function.
+`legacy`, `strict`, and `H5_POLICY_UNSET` the root must be `NULL`.
+`H5_POLICY_CUSTOM` is rejected, because a custom policy is set by value. The
+root is checked again when the policy is resolved at open (Section 4.1). A
+`confined` policy therefore always has a root: the library never treats a
+missing root as unconfined. The setter accepts the three presets today; a
+profile added in a later release is set the same way, without a new function.
 Example [A.1.2](#ex-a12) shows each call that succeeds or fails.
 
 **The invariant.** Profiles differ only in *authorization* policy. None of them
@@ -521,9 +559,12 @@ as the call returns. The FAPL owns its copy: `H5Pcopy` duplicates it and
 (Section 4.1), so it never refers to FAPL memory. `H5Pget_policy_value` returns
 the prefix as a newly allocated string that the caller frees with
 `H5free_memory`, or `NULL` when there is none — the same convention as
-`H5Pget_class_name`. Prefixes are compared by their canonical content, never by
-pointer, including for the reopen rule (Section 3.2). Example [A.1.3](#ex-a13) traces each
-copy of the prefix.
+`H5Pget_class_name`. Prefixes in FAPLs are compared as text: the tidied text
+stored when the prefix was set (Section 3.4), never by pointer and without
+following symbolic links, so `/tmp/job17` and `/private/tmp/job17` are different
+prefixes in two FAPLs. For the reopen rule, what is compared is the directory
+each open resolves its prefix to, and there those two are the same (Sections 3.2
+and 3.4). Example [A.1.3](#ex-a13) traces each copy of the prefix.
 
 **A prefix in a custom value.** A custom value may set `allowed_path_prefix` or
 leave it `NULL`. A prefix that is empty, relative, or on the deny list is
@@ -561,14 +602,18 @@ H5Pclose(tmp);
 ```
 
 Starting from `confined` works the same way; the value read back then carries an
-allocated copy of the root, which the caller frees with `H5free_memory`.
-Example [A.1.2](#ex-a12) shows the pattern step by step.
+allocated copy of the root, which the caller frees with `H5free_memory`. A FAPL
+with no policy set also works as the starting point: its value is the library
+default's, today `legacy`'s. Setting `legacy` explicitly, as above, keeps the
+starting point fixed if the library default ever changes. Example
+[A.1.2](#ex-a12) shows the pattern step by step.
 
 **Setting and querying.** Two calls set a policy and two read it back:
 
 - **by name** — `H5Pset_policy_profile(fapl, profile, root)` sets `legacy`,
-  `confined`, or `strict`; `H5Pget_policy_profile` reports how the policy was set:
-  one of those three names, or `H5_POLICY_CUSTOM`.
+  `confined`, or `strict`, or clears it with `H5_POLICY_UNSET`;
+  `H5Pget_policy_profile` reports how the policy was set: one of those three
+  names, `H5_POLICY_CUSTOM`, or `H5_POLICY_UNSET` when none is set.
 - **by value** — `H5Pset_policy_value(fapl, &value)` sets any value;
   `H5Pget_policy_value` returns the effective fields, whichever way the policy was
   set.
@@ -597,10 +642,10 @@ consults the policy in force before proceeding:
 | External storage | external-file-list read and write path | raw bytes would be read from, or written to, an external file |
 | Virtual dataset (VDS) | source-dataset open | a source file would be opened to satisfy a read or a write |
 | External link | link traversal | the link would be followed to open its target |
-| Multi/family VFD | VFD member open | a member file would be opened |
+| Multi/family VFD | driver selection at open; member open | the open would use the multi or family driver; a member file named in the file would be opened |
 | Dynamic filter plugin | filter pipeline / plugin loader | a non-core filter (dynamically loaded, cached, or application-registered) would be loaded or invoked |
-| VOL connector plugin | plugin loader | a VOL connector would be loaded as a plugin |
-| VFD plugin | plugin loader | a VFD would be loaded as a plugin |
+| VOL connector plugin | connector selection at open | the open would use a VOL connector that was loaded as a plugin |
+| VFD plugin | driver selection at open | the open would use a VFD that was loaded as a plugin |
 
 **The gate fires at the crossing, not on inspection.** Enforcement triggers when
 the library would *perform* the action — open the external file, follow the link,
@@ -619,20 +664,46 @@ Confinement covers **local filesystem** references:
 - an **allowed prefix** — the root supplied with `confined`, or a custom value's
   `allowed_path_prefix` (Section 3.3) — under which the resolved target must lie,
   matched by whole path component (a prefix of `/srv/jobs/17` does not admit
-  `/srv/jobs/170`). The prefix is absolute and is canonicalized when it is set.
-  It is the application's own declaration and is taken as given. When the policy
-  is resolved at open (Section 4.1), the library opens the prefix directory once,
-  following any symbolic links within the prefix, and holds that directory for
-  the file's lifetime; every confined reference is opened beneath it. A
-  reference matches the prefix if it lies under the prefix either as written or
-  as resolved at that open — on macOS, both `/tmp/job17` and `/private/tmp/job17`
-  — and both lead into the same held directory. A later change to a symbolic
-  link within the prefix therefore does not affect a file already open; the next
-  open resolves the prefix again. A file opened through the file (an
-  external-link target or VDS source) uses the parent's held directory rather
-  than resolving the prefix again. If the prefix directory cannot be opened, or
-  resolves at open to a path on the deny list (as a prefix that is itself a
-  symbolic link into `/dev` would), every reference that needs it is refused;
+  `/srv/jobs/170`). The prefix is absolute, and its text is tidied when it is
+  set the same way as a reference's (below): made absolute and `..` segments
+  collapsed, as text, without following symbolic links, so `/tmp/job17` stays
+  `/tmp/job17`. It is the application's own declaration and is taken as given.
+  When the policy is resolved at open (Section 4.1), the library opens the
+  prefix directory once, following any symbolic links within the prefix, and
+  holds that directory for the file's lifetime; every confined reference is
+  opened beneath it. The open thus gives the prefix two names: the text as
+  written and the path it resolved to. A reference matches the prefix if it lies
+  under either name — on macOS, both `/tmp/job17` and `/private/tmp/job17` — and
+  both lead into the same held directory. Both names are needed because a
+  reference is also tidied without following links, so one spelled through the
+  resolved path, or made absolute through `getcwd()`, would not match the
+  written name alone (Example [A.3.2](#ex-a32)). Each reference is then handled
+  in two steps: its text is checked against the two names, which decides whether
+  it is inside the root, and the part after the root is opened beneath the held
+  directory, which decides what is read. For a reference to
+  `/private/tmp/job17/data/a.bin`, the check finds it under the resolved name,
+  and the library opens `data/a.bin` beneath the held directory; `/etc/passwd`
+  is under neither name and is refused without being opened. Because the
+  directory is held, a later change to a symbolic link within the prefix does
+  not affect a file already open; the next open resolves the prefix again. A
+  reopen of a file that is already open also resolves its prefix, and matches
+  the open file's policy only if that is the same directory (device and inode on
+  POSIX), so the same prefix text pointing somewhere new fails, and a different
+  prefix text that names the same directory succeeds (Section 3.2). On a match,
+  the reopen uses the held directory already in the shared state and closes the
+  one it opened for the comparison. The held directory is a handle the library
+  owns — on POSIX, a read-only directory descriptor opened close-on-exec — and
+  is never exposed: a FAPL, including one from `H5Fget_access_plist` or
+  `H5Pcopy`, holds only the prefix text. The handle is reference-counted: the
+  file's shared state holds one reference, along with the snapshot, and each
+  file opened through the file (an external-link target or VDS source) takes its
+  own rather than resolving the prefix again. The shared state releases its
+  reference when it is destroyed, after the last open of the file closes, or
+  when the open fails; the directory is closed when the last reference is
+  released, so it stays valid for a child still in use after the parent closes.
+  If the prefix directory cannot be opened, or resolves at open to a path on the
+  deny list (as a prefix that is itself a symbolic link into `/dev` would),
+  every reference that needs it is refused;
 - a **deny list** of always-refused paths: `/proc`, `/sys`, and `/dev`. It
   applies under every policy that restricts anything, including a custom value
   with no prefix, but not under `legacy`, which keeps historical behavior. It is
@@ -695,6 +766,12 @@ restriction, never relax it — in particular, no profile can re-enable loading
 that `HDF5_PLUGIN_PRELOAD` has disabled.
 (`HDF5_PLUGIN_PRELOAD` is the existing, coarse, process-global deny that this
 per-file, per-action policy refines.)
+For VOL connector and VFD plugins the controls act at different moments. Such a
+plugin is loaded before any file is opened — when the application registers it
+or sets it on a FAPL by name or value, or when the library reads
+`HDF5_VOL_CONNECTOR` or `HDF5_DRIVER` at startup — so the loading-state mask and
+`HDF5_PLUGIN_PRELOAD` decide whether it loads, and the policy decides, when a
+file is opened, whether that file may use it (Section 4.1).
 Examples [A.4.1](#ex-a41) and [A.4.2](#ex-a42) show the intersection.
 
 **Failure is safe and visible.** A denied action fails with a **distinct,
@@ -718,12 +795,14 @@ that open begins, so it governs the child's own early opens as well
 (Section 4.1). Multi/family member files are not child files in this sense: they
 are parts of the same file, opened during its open under its own resolved
 policy. Where the application has also set an external-link access FAPL, the
-parent's policy still governs the linked file. If the elink FAPL carries a
-policy that differs from the parent's, following the link fails with a clear
-error, as for a conflicting reopen (Section 3.2), rather than silently using the
-parent's policy; an elink FAPL with no policy set is unaffected. Letting the
-elink FAPL *tighten* a linked file is a possible later refinement, not proposed
-here.
+parent's policy still governs the linked file. If the elink FAPL has a policy
+set — any profile, `legacy` included, or a custom value — that differs from the
+parent's, following the link fails with a clear error, as for a conflicting
+reopen (Section 3.2), rather than silently using the parent's policy. An elink
+FAPL with no policy set (`H5_POLICY_UNSET`, Section 3.3) is unaffected, so one
+used only to choose a driver or cache settings for linked files keeps working.
+Letting the elink FAPL *tighten* a linked file is a possible later refinement,
+not proposed here.
 Examples [A.5.2](#ex-a52), [A.5.3](#ex-a53), and [A.5.6](#ex-a56) show propagation, the external-link FAPL, and
 a virtual dataset.
 
@@ -828,7 +907,7 @@ names are illustrative.
 | Function | What it does | Section |
 | --- | --- | --- |
 | `H5Pset_policy_profile(fapl, profile, root)` | sets a named profile on a FAPL: `legacy`, `strict`, or `confined`, which requires `root` | 3.3 |
-| `H5Pget_policy_profile(fapl, &profile)` | reports how the FAPL's policy was set: a preset's name, or `H5_POLICY_CUSTOM` | 3.3 |
+| `H5Pget_policy_profile(fapl, &profile)` | reports how the FAPL's policy was set: a preset's name, `H5_POLICY_CUSTOM`, or `H5_POLICY_UNSET` when none is set | 3.3 |
 | `H5Pset_policy_value(fapl, &value)` | sets a custom value on a FAPL | 3.3 |
 | `H5Pget_policy_value(fapl, &value)` | returns the FAPL's effective value, whichever way it was set | 3.3 |
 | `H5get_policy_support(&support)` | reports which increments of this RFC the running library provides; a library-level call, since it takes no FAPL | 4.3 |
@@ -839,7 +918,7 @@ It also adds these types, flag, and errors:
 
 | Addition | What it is | Section |
 | --- | --- | --- |
-| `H5_policy_profile_t` | the profile enum: `LEGACY`, `CONFINED`, `STRICT`, and the output marker `CUSTOM` | 3.3 |
+| `H5_policy_profile_t` | the profile enum: `LEGACY`, `CONFINED`, `STRICT`, the output marker `CUSTOM`, and `UNSET` for no policy set | 3.3 |
 | `H5_policy_value_t` | the policy value: seven allow/deny fields and an allowed prefix | 3.3 |
 | `H5_policy_support_t` | what the support query returns: one flag per increment | 4.3 |
 | `H5_crossing_report_t`, and the tri-state result | what the detectability queries return | 3.5 |
@@ -885,60 +964,92 @@ than new infrastructure:
   Section 3.4 table), the library reads the policy in force and allows or denies
   before proceeding.
 
-**The policy governs from the start of the open, not from the snapshot.** Several
-gated actions happen while the file is being opened, before its shared state
-exists:
+**The policy governs from the start of the open, not from the snapshot.** Some
+gates fire while the file is being opened, before its shared state exists. In
+the library's open sequence — `H5Fopen`, the VOL connector's file-open callback,
+`H5F_open`, `H5FD_open`, the search for an already-open file, creation of the
+shared state, then the superblock read — they are:
 
-- the **VOL connector** is selected, loaded if it is a plugin, and its file-open
-  callback runs;
-- the **VFD** is selected, loaded if it is a plugin, and opened;
-- the **multi and family drivers** open their **member files** as part of that
-  VFD open.
+- the **VOL connector** — before its file-open callback runs, the open fails if
+  the connector was loaded as a plugin and the policy denies VOL connector
+  plugins; and
+- the **VFD** — before `H5FD_open`, the open fails if the driver was loaded as a
+  plugin and the policy denies VFD plugins, or if it is the multi or family
+  driver and the policy denies that driver.
 
-There is no snapshot yet for these to consult. Enforcement therefore runs in two
-phases over **one resolved value**:
+These gates decide whether this file may *use* a connector or driver, not
+whether it is loaded. A VOL connector or VFD plugin is loaded earlier, before
+any file or policy is involved: when the application registers it
+(`H5VLregister_connector_by_name`), sets it on a FAPL (`H5Pset_driver_by_name`),
+or names it in `HDF5_VOL_CONNECTOR` or `HDF5_DRIVER`, which the library reads at
+startup. Whether it may load at all is decided then, by the loading-state mask
+and `HDF5_PLUGIN_PRELOAD` (Section 3.4). Any code the plugin runs when it is
+loaded and registered has therefore already run before a policy exists; a policy
+limits what the plugin does with a file, and only the loading controls keep its
+code out of the process. The file never chooses these plugins; the policy keeps
+a file's I/O off a third-party connector or driver that the application's
+environment selected but the policy does not allow. So that the open can tell,
+the library records, when it registers a connector or driver, whether it came
+from a plugin.
 
-1. **Pre-snapshot phase.** The policy is resolved from the incoming FAPL once, at
-   entry to `H5Fopen` / `H5Fcreate`. Every gate that fires during the open (VOL
-   plugin load, VFD plugin load, member-file open) consults that resolved value.
-   A policy that is malformed or cannot be evaluated is rejected here, before any
-   connector, driver, or member-file code runs (fail-closed, requirement 5).
+The member files of a multi-driver file are opened in two steps. During
+`H5FD_open`, the driver opens them under the names the application gave in
+`H5Pset_fapl_multi` (a family driver likewise opens its members under the
+application's name pattern); those names are the application's own choice
+(Section 2.1). After the shared state exists, the superblock is read, and the
+multi driver replaces those names with the ones stored in the file and opens
+those members. Only those names are chosen by the file. They are checked then,
+like any other file reference, against the snapshot (Section 3.4); a refused
+member fails the open, which has not yet returned.
+
+There is no snapshot yet for the early gates to consult. Enforcement therefore
+runs in two phases over **one resolved value**:
+
+1. **Pre-snapshot phase.** The policy is resolved from the incoming FAPL once,
+   at entry to `H5Fopen` / `H5Fcreate`. The VOL connector and VFD gates consult
+   that resolved value. A policy that is malformed or cannot be evaluated is
+   rejected here, before any connector or driver code runs for this file
+   (fail-closed, requirement 5).
 2. **Snapshot phase.** When the shared state is created, the **same resolved
-   value** is copied into it. The FAPL is not read again. From then on every gate
-   consults the snapshot, which is immutable for the file's lifetime.
+   value** is copied into it. The FAPL is not read again. From then on every
+   gate consults the snapshot, which is immutable for the file's lifetime.
 
 Because both phases use a single resolution, the policy that governed the early
-opens is exactly the policy that governs the rest of the file's life. Nothing can
-change it in between: not the FAPL, and not the file's own bytes, since none have
-been read when the policy is resolved.
+gates is exactly the policy that governs the rest of the file's life. Nothing
+can change it in between: not the FAPL, and not the file's own bytes, since none
+have been read when the policy is resolved.
 Example [A.5.4](#ex-a54) shows two opens denied before the snapshot exists.
 
 Two consequences follow for opens that are not a simple first open:
 
-- **Reopening an already-open file.** The match-or-fail rule (Section 3.2) is
-  applied in the pre-snapshot phase: the incoming resolved policy is compared with
-  the one already in the shared state *before* the reopen proceeds, so a
-  conflicting request fails before it can use the shared file.
-- **Files opened through a file.** When a permitted action opens a child file (an
-  external-link target or a VDS source), the child's own early opens, such as its
-  VFD and its member files, also happen before the child's snapshot exists.
+- **Reopening an already-open file.** The library finds that a file is already
+  open only after `H5FD_open`, when it searches for an existing shared state.
+  The match-or-fail rule (Section 3.2) is applied then: the incoming resolved
+  policy is compared with the one in the shared state before the reopen joins
+  it, and on a mismatch the new driver handle is closed and the open fails. This
+  is safe because everything opened before the comparison was named by the
+  application and passed the incoming policy's own gates, and a reopen does not
+  read the superblock again, so nothing the file chose has run.
+- **Files opened through a file.** When a permitted action opens a child file
+  (an external-link target or a VDS source), the child's own early gates — its
+  VOL connector and its VFD — also fire before the child's snapshot exists.
   Propagation (Section 4.2, item 6) therefore delivers the parent's policy
   **through the FAPL used for the child open**, set before that open begins. The
   child then resolves it in its own pre-snapshot phase like any other open.
-  Copying the policy into the child's shared state after it is created would come
-  too late, because the child's VFD and member-file gates would already have run
-  under whatever policy the child's FAPL carried.
+  Copying the policy into the child's shared state after it is created would
+  come too late, because the child's connector and driver gates would already
+  have run under whatever policy the child's FAPL carried.
 
 **Non-native VOL connectors.** A VOL connector other than the native one replaces
 the library's own file handling, so the native shared state, the snapshot, and the
 Section 3.4 chokepoints may never be reached. Two rules keep the policy's
 guarantees true for such connectors:
 
-- **Loading a connector as a plugin is the VOL-connector-plugin action** and is
-  gated in the pre-snapshot phase. Under any policy that denies that action
-  (`confined`, `strict`, or a custom value with `allow_vol_plugins = 0`), the
-  open fails before the connector is searched for or loaded. Allowing VFD
-  plugins carries no such condition, because a VFD plugin sits beneath the
+- **Using a connector that was loaded as a plugin is the VOL-connector-plugin
+  action** and is gated in the pre-snapshot phase. Under any policy that denies
+  that action (`confined`, `strict`, or a custom value with `allow_vol_plugins =
+  0`), the open fails before the connector's file-open callback runs. Allowing
+  VFD plugins carries no such condition, because a VFD plugin sits beneath the
   native connector and every gate still runs above it.
 - **A connector that is permitted to run must declare that it enforces the
   policy.** This applies to an allowed plugin connector and to one the
@@ -1001,24 +1112,30 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    from the file is governed by it; and because the snapshot persists in shared
    state and is consulted at the action site, an **asynchronous operation is
    governed when it runs — even if the call that queued it has already returned.**
-   Apply the match-or-fail rule when the same file is opened more than once,
-   before the reopen proceeds (Section 3.2).
+   Apply the match-or-fail rule when the same file is opened more than once:
+   after the driver open, when the library finds the existing shared state, and
+   before the reopen joins it (Sections 3.2 and 4.1).
 3. **The per-action chokepoints.** Insert the "consult the policy in force, then
    allow or deny" check at each of the seven action sites in the Section 3.4
    table — external storage, VDS, external links, the multi/family VFD, dynamic
-   filter plugins, VOL connector plugins, and VFD plugins. The VOL-plugin,
-   VFD-plugin, and multi/family-member sites run during the open, before the snapshot exists, and consult the resolved
-   value; the others consult the snapshot (Section 4.1).
+   filter plugins, VOL connector plugins, and VFD plugins. The VOL connector and
+   VFD sites, including the check on the multi or family driver itself, run
+   during the open, before the snapshot exists, and consult the resolved value;
+   the others, including member files named in the file, consult the snapshot
+   (Section 4.1). Record, when a VOL connector or VFD is registered, whether it
+   was loaded as a plugin, so that the open can tell.
 4. **Path confinement (file-reference family).** Canonicalize the target (`..`
    collapsed, made absolute), enforce the allowed prefix and the deny list, refuse
    symbolic links, and open the verified target race-safely (Section 3.4). Open
    the prefix directory when the policy is resolved at open, hold it in the
    resolved value and the snapshot for the file's lifetime, match a reference
    against the prefix both as written and as resolved, open every confined
-   reference beneath the held directory, and pass the held directory to files
-   opened through the file. The
-   deferred extensions (following symlinks, Windows path rules, object-store
-   namespaces) are out of scope here (Section 5.3).
+   reference beneath the held directory, and give files opened through the file
+   their own reference to it. Release the shared state's reference when it is
+   destroyed or the open fails, close the directory when the last reference is
+   released, and compare held directories by identity, not path text, for the
+   reopen rule. The deferred extensions (following symlinks, Windows path rules,
+   object-store namespaces) are out of scope here (Section 5.3).
 5. **The plugin gate.** Identify core filters by the library's own built-in
    implementations (not by filter ID or the registration table); keep cached
    plugins identifiable by origin; and gate at each point a non-core filter could
@@ -1027,7 +1144,7 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
 6. **Trust propagation into internal opens.** Carry the parent's policy into the
    HDF5 files the library opens itself — external-link targets and VDS sources —
    by placing it in the FAPL used for the child open before that open begins, so
-   the child's own early gates (its VFD and member files) are governed by it
+   the child's own early gates (its VOL connector and VFD) are governed by it
    (Section 4.1). The child's policy is the parent's, unchanged. If the child
    file is already open under a different policy, the Section 3.2 match-or-fail
    rule applies and the open fails. This is the load-bearing hard part: *every*
@@ -1166,8 +1283,10 @@ ship with the increment that adds the control. The suite covers:
     path confinement (Example [A.3.1](#ex-a31));
   - the one-hop-escape case: a restricted action moved into a linked, VDS, or
     member file is still denied, by propagation (Example [A.5.2](#ex-a52));
-  - an external-link FAPL whose policy differs from the parent's: following the
-    link fails, and the linked file is not opened (Example [A.5.3](#ex-a53));
+  - an external-link FAPL with a policy set that differs from the parent's,
+    `legacy` included: following the link fails, and the linked file is not
+    opened; one with no policy set is followed under the parent's policy
+    (Example [A.5.3](#ex-a53));
   - the cached-plugin back door: a denying file cannot reuse a plugin that an
     earlier file loaded (Example [A.4.3](#ex-a43)); and
   - a non-core filter: denied under a denying profile, loaded under an allowing
@@ -1195,13 +1314,21 @@ ship with the increment that adds the control. The suite covers:
   - objects reached through the file, and asynchronous operations when they run,
     are governed by it (Example [A.2.7](#ex-a27));
   - `H5Fget_access_plist` reports it (Example [A.2.7](#ex-a27));
-  - opening the same file again under a different policy fails before the reopen
-    proceeds (Section 3.2; Example [A.5.1](#ex-a51)); and
+  - a reopen whose prefix resolves to a different directory from the one held
+    fails, and one whose prefix text differs but names the same directory
+    succeeds (Example [A.3.2](#ex-a32));
   - a confined file keeps the prefix directory it opened: after a symbolic link
     within the prefix is changed, that file, and any file opened through it,
     still resolve beneath the original directory, while a file opened afterwards
     with the same FAPL resolves beneath the new one; and a reference written
-    through either form of the prefix is read (Example [A.3.2](#ex-a32)).
+    through either form of the prefix is read (Example [A.3.2](#ex-a32)); and
+  - the held directory is reference-counted: the file's shared state holds one
+    reference and each file opened through it (an external-link target or VDS
+    source) holds its own, and the directory is closed when the last is
+    released, or when the open fails. A test opens a dataset through an external
+    link, closes the parent, reads the dataset, then closes it; afterwards the
+    process has the same number of open file descriptors as before the test, so
+    none was leaked.
 - **Policy-value contract tests.** The setters and getters behave as Section 3.3
   states:
   - `H5Pset_policy_profile` with `H5_POLICY_CONFINED` and a `NULL`, empty, or
@@ -1210,21 +1337,28 @@ ship with the increment that adds the control. The suite covers:
   - a root or prefix on the deny list is rejected by either setter (Example
     [A.3.4](#ex-a34));
   - a `confined` policy is never enforced as unconfined;
+  - a fresh FAPL reports `H5_POLICY_UNSET` and opens as `legacy`; setting
+    `H5_POLICY_UNSET` clears a policy; and `H5Fget_access_plist` never reports
+    it (Example [A.1.1](#ex-a11));
   - freeing or overwriting the caller's prefix buffer after set, and closing the
     FAPL after open, changes nothing; `H5Pcopy` yields an independent copy; and
     the string from `H5Pget_policy_value` is freed with `H5free_memory` (Example
     [A.1.3](#ex-a13)); and
   - none of this leaks or reads freed memory under a memory checker.
-- **Pre-snapshot enforcement tests.** During the open, before any shared state
-  exists (Section 4.1):
-  - a policy that denies the action blocks the loading of a VOL connector
-    plugin, the loading of a VFD plugin, and the opening of a multi/family
-    member file, with no connector, driver, or member-file code run (Example
-    [A.5.4](#ex-a54));
+- **Open-time enforcement tests.** During the open (Section 4.1):
+  - before any shared state exists, a policy that denies the action refuses a
+    VOL connector or VFD that was loaded as a plugin, and the multi or family
+    driver, before the connector's file-open callback or the driver's open runs
+    (Example [A.5.4](#ex-a54));
   - denying VOL connector plugins does not deny VFD plugins, and the reverse;
-  - a malformed policy is rejected before any of them; and
-  - for a child opened through an external link or a VDS, the child's own VFD
-    and member-file opens are governed by the parent's policy.
+  - a malformed policy is rejected before any of them;
+  - after the shared state exists, a member file name stored in a multi-driver
+    file that the policy refuses fails the open before that member is opened
+    (Example [A.3.6](#ex-a36));
+  - a reopen under a different policy fails before it joins the shared state,
+    and its new driver handle is closed (Example [A.5.1](#ex-a51)); and
+  - for a child opened through an external link or a VDS, the child's own
+    connector and VFD gates are governed by the parent's policy.
 - **VOL capability-flag tests.** For a non-native connector (Section 4.1;
   Example [A.5.5](#ex-a55)):
   - under a policy that restricts anything, a connector that does not report the
@@ -1276,8 +1410,9 @@ Each new public function and type requires a **reference-manual entry**:
 - **FAPL policy calls** — `H5Pset_policy_profile` / `H5Pget_policy_profile` (by
   name) and `H5Pset_policy_value` / `H5Pget_policy_value` (by value). The entries
   state that `H5Pset_policy_profile` takes a root for `confined` only and rejects
-  `H5_POLICY_CUSTOM`, and the prefix string's ownership: copied on set, and
-  returned as an allocated copy the caller frees with `H5free_memory`.
+  `H5_POLICY_CUSTOM`, that `H5_POLICY_UNSET` means no policy is set, and the
+  prefix string's ownership: copied on set, and returned as an allocated copy
+  the caller frees with `H5free_memory`.
 - **Detectability queries** — `H5Oget_crossings` and `H5Fget_crossings` (full),
   and `H5Oget_crossing_status` and `H5Fget_crossing_status` (tri-state).
 - **The policy-denial error** — the distinct, documented error a denied action
@@ -1456,11 +1591,13 @@ error, and `tmp` is a scratch FAPL used to read a preset's value, as in Example
 
 #### <a id="ex-a11"></a>A.1.1 Set by name, set by value, and what the getter reports
 
-An application sets `strict` by name, reads its value back, and sets that same
-value by value:
+An application creates a FAPL, sets `strict` by name, reads its value back, and
+sets that same value by value, checking what the getter reports after each step:
 
 ```c
 H5_policy_profile_t p;
+hid_t fapl = H5Pcreate(H5P_FILE_ACCESS);
+H5Pget_policy_profile(fapl, &p);            /* p == H5_POLICY_UNSET */
 H5Pset_policy_profile(fapl, H5_POLICY_STRICT, NULL);
 H5Pget_policy_profile(fapl, &p);            /* p == H5_POLICY_STRICT */
 
@@ -1470,11 +1607,18 @@ H5Pset_policy_value(fapl, &v);              /* the FAPL now records H5_POLICY_CU
 H5Pget_policy_profile(fapl, &p);            /* p == H5_POLICY_CUSTOM */
 ```
 
-**Result.** After the second set, the getter reports `H5_POLICY_CUSTOM`, not
-`H5_POLICY_STRICT`, though the value did not change. The name records how the
-policy was set, not what it equals. Enforcement is the same
-either way, because the library enforces the value and never the name
-(Section 3.3).
+**Result.** The getter reports how the policy was set, so its answer changes at
+each step:
+
+- after `H5Pcreate`: `H5_POLICY_UNSET`. No policy is set yet; a file opened with
+  this FAPL gets the library default, today `legacy` (Section 3.3).
+- after setting `strict` by name: `H5_POLICY_STRICT`.
+- after setting strict's value by value: `H5_POLICY_CUSTOM`, even though the
+  value is exactly strict's. The getter records that the policy was set by
+  value, not what it equals.
+
+The last two steps are enforced the same way, because the library enforces the
+value, never the name (Section 3.3).
 
 #### <a id="ex-a12"></a>A.1.2 Selecting `confined`
 
@@ -1808,6 +1952,11 @@ directory and keeps it for that file's lifetime, as it keeps the rest of the
 policy (Section 3.2). A file already open is not affected by the change, and a
 file opened through it, by an external link or a VDS, uses the same held
 directory. A file opened afterwards finds the new target (Section 3.4).
+Reopening `A.h5` after step 2 fails: its root now resolves to
+`/other/tmp/job17`, not the directory A holds, so the two opens would disagree
+about where references may go (Section 3.2). Reopening `A.h5` with the root
+given as `/private/tmp/job17` instead succeeds before step 2, because both texts
+name the directory A holds.
 
 #### <a id="ex-a33"></a>A.3.3 The deny list under a custom value with no prefix
 
@@ -1922,17 +2071,20 @@ H5Fopen("/srv/jobs/17/data", H5F_ACC_RDONLY, fapl);
 | `/dev/shm/x-%s.h5` | the open fails: on the deny list |
 
 **Result.** Member files are checked like any other file reference, but because
-they are part of the file itself, a refused member fails the whole open. It
-fails during `H5Fopen`, before the refused member is opened and before the
-file's shared state exists (Example [A.5.4](#ex-a54)). This needs increment 2, which adds
-the allowed prefix for multi/family members (Section 4.3).
+they are part of the file itself, a refused member fails the whole open, before
+the refused member is opened. The names are checked when the superblock is read
+and the multi driver replaces the application's member names with the ones
+stored in the file. That happens after the file's shared state exists, so the
+check consults the snapshot; the open has not yet returned, so the refusal fails
+it (Section 4.1). This needs increment 2, which adds the allowed prefix for
+multi/family members (Section 4.3).
 
 ### A.4 Plugins
 
 #### <a id="ex-a41"></a>A.4.1 Allowing filters but not other plugins
 
 A data service reads Zstd- and Blosc-compressed files from collaborators, but
-does not want a file to load a VOL connector or VFD:
+does not want a file's I/O to go through a VOL connector or VFD plugin:
 
 ```c
 H5_policy_value_t v = { .version = H5_POLICY_VERSION, .struct_size = sizeof(v) };
@@ -1945,8 +2097,8 @@ H5Pset_policy_value(fapl, &v);
 | Action | What happens | Where it is decided |
 | --- | --- | --- |
 | Read a Zstd-compressed dataset | the filter plugin is found, loaded, and run | filter pipeline, when the filter is engaged |
-| Open with a VOL connector plugin (for example, named by `HDF5_VOL_CONNECTOR`) | the open fails before the connector is searched for | pre-snapshot, during `H5Fopen` |
-| Open with a VFD plugin | the open fails before the driver is searched for | pre-snapshot, during `H5Fopen` |
+| Open with a VOL connector plugin (for example, named by `HDF5_VOL_CONNECTOR`) | the open fails before the connector's file-open callback runs; the plugin was loaded at library startup | pre-snapshot, during `H5Fopen` |
+| Open with a VFD plugin | the open fails before the driver's open runs; the plugin was loaded when it was set on the FAPL | pre-snapshot, during `H5Fopen` |
 | Follow an external link | refused | link traversal |
 
 A deployment that uses a VFD plugin of its own can also set
@@ -2067,15 +2219,17 @@ child's external storage although the application asked for `strict`, so the
 library reports the conflict instead, as it does for a conflicting reopen
 (Example [A.5.1](#ex-a51)). An application that wants linked files restricted
 opens the parent under the stricter policy. An elink FAPL with no policy set
-works as today. Letting the elink FAPL tighten a linked file is a possible later
-refinement, not proposed here (Sections 3.4 and 4.5).
+(`H5_POLICY_UNSET`) works as today, so one used only to choose a driver for
+linked files is unaffected; one set explicitly to `legacy` under a `strict`
+parent fails the same way as here. Letting the elink FAPL tighten a linked file
+is a possible later refinement, not proposed here (Sections 3.4 and 4.5).
 
 #### <a id="ex-a54"></a>A.5.4 Denials before the file's shared state exists
 
 Two opens under `strict`:
 
 ```c
-H5Pset_driver_by_name(fapl1, "my_vfd_plugin", NULL);  /* a VFD plugin */
+H5Pset_driver_by_name(fapl1, "my_vfd_plugin", NULL);  /* loads the plugin now */
 H5Pset_policy_profile(fapl1, H5_POLICY_STRICT, NULL);
 H5Fopen("a.h5", H5F_ACC_RDONLY, fapl1);              /* fails */
 
@@ -2084,11 +2238,13 @@ H5Pset_policy_profile(fapl2, H5_POLICY_STRICT, NULL);
 H5Fopen("fam%d.h5", H5F_ACC_RDONLY, fapl2);          /* fails */
 ```
 
-**Result.** Both opens fail during `H5Fopen`, before the file's shared state, and
-so its snapshot, exists. The first fails before the plugin path is searched or
-the driver is loaded. The second fails before any member file is opened. These
-gates consult the policy resolved on entry to `H5Fopen`, which is the same value
-the snapshot would have held (Section 4.1).
+**Result.** Both opens fail during `H5Fopen`, before the file's shared state,
+and so its snapshot, exists. The first fails before the driver's open runs. The
+plugin itself was already loaded by `H5Pset_driver_by_name`; only the
+loading-state mask or `HDF5_PLUGIN_PRELOAD` can prevent that (Section 3.4). The
+second fails before the family driver opens any member file. These gates consult
+the policy resolved on entry to `H5Fopen`, which is the same value the snapshot
+would have held (Section 4.1).
 
 #### <a id="ex-a55"></a>A.5.5 A non-native VOL connector
 
