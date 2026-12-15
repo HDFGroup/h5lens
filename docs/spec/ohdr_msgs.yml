@@ -182,17 +182,17 @@ types:
   compound_props3:
     title: Compound Properties - Datatype Version 3
     desc: >-
-      Per-member descriptor for a version 3 compound datatype. The member
-      offset field is variable-width (1, 2, 4, or 8 bytes) determined by
-      the total size of the compound element.
+      Per-member descriptor for a version 3 or later compound datatype. The
+      member offset uses the smallest byte width that can represent the total
+      size of the compound element, not the value of the member offset.
     fields:
       memb_name:
         desc: "NUL-terminated member name (no padding)."
       memb_off:
         desc: >-
           Variable-width byte offset of this member. Width is 1 byte if
-          `elm_size < 256`, 2 bytes if `< 65536`, 4 bytes if `< 4 GB`,
-          otherwise 8 bytes.
+          `elm_size < 256`, 2 bytes if `< 65536`, 3 bytes if `< 16777216`,
+          otherwise 4 bytes.
       memb_hdr:
         desc: "8-byte `dtype_hdr` describing this member's datatype."
       memb_props:
@@ -202,7 +202,7 @@ types:
     title: Enumeration Properties
     desc: >-
       Per-member name entry for version 1 and 2 enumerated datatypes.
-      In version 3 the names are stored as plain NUL-terminated strings
+      In version 3 and later the names are stored as plain NUL-terminated strings
       without padding.
     fields:
       name:
