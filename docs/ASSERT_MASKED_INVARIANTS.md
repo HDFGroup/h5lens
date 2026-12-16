@@ -381,7 +381,7 @@ for `HGOTO_ERROR`: the branch would also need to release the
 currently-protected internal node before returning, exactly as its sibling
 branch already does, or the resource leak persists even with a clean error
 path. On the `h5policy` side, `h5_btree2.pk` already has a related check
-(`H5_CORRUPT_V2_BTREE_SUBTREE_COUNT`, `h5_btree2.pk:433 (child_total < child_nrec)`) — but it only catches a *local*
+(`H5_CORRUPT_V2_BTREE_SUBTREE_COUNT`, `h5_btree2.pk:372 (child_total < child_nrec)`) — but it only catches a *local*
 inconsistency, one child pointer's `all_nrec` being less than its own
 `node_nrec` (confirmed by reading the check itself: `child_total <
 child_nrec`, which our fixture's corruption — `all_nrec` reduced to 100
@@ -1024,7 +1024,7 @@ two real fixtures — one where the root is directly a leaf, one where it's
 an internal node — reseal the node's own header checksum, nothing else
 touched. `h5policy --profile untrusted-strict` rejects both outright, with
 a *dedicated* check (`H5_CORRUPT_V2_BTREE_NODE_SIZE`, "used node bytes
-exceed its declared node size"; leaf: `h5_dense_links.pk:1611 (leaf_need > node_size)`, internal: `h5_dense_links.pk:2247 (node_need > node_size)`) — so the field itself is not an `h5policy`
+exceed its declared node size"; leaf: `h5_dense_links.pk:1586 (leaf_need > node_size)`, internal: `h5_dense_links.pk:2177 (node_need > node_size)`) — so the field itself is not an `h5policy`
 gap. Reachable via ordinary group/link iteration
 (`H5Literate2`/`h5py`'s `Group.keys()`). Real consequence:
 
@@ -1307,7 +1307,7 @@ checksum resealed). Triggered via ordinary `H5Literate2`.
   themselves do nothing.
 - **Header + corrupted heap ID**: `h5policy --profile untrusted-strict`
   rejects (`H5_CORRUPT_FRACTAL_HEAP_ID`, "cannot be resolved in file
-  bounds", `h5_dense_links.pk:1531 (H5_CORRUPT_FRACTAL_HEAP_ID)`) — but see below. Real libhdf5: stock `SIGSEGV`; ASan confirms
+  bounds", `h5_dense_links.pk:1506 (H5_CORRUPT_FRACTAL_HEAP_ID)`) — but see below. Real libhdf5: stock `SIGSEGV`; ASan confirms
   `heap-buffer-overflow READ of size 8` at `H5HF__dtable_lookup`
   (`H5HFdtable.c:156`), landing in the `row_block_size[]`/`row_block_off[]`
   region sized by the (shrunk) `max_root_rows`, via the exact predicted

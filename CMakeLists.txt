@@ -488,6 +488,12 @@ if(POKE_EXECUTABLE)
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
+    add_test(
+        NAME pickle_bt2_geometry
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/test_bt2_geometry.py" "${POKE_EXECUTABLE}"
+    )
+    set_tests_properties(pickle_bt2_geometry PROPERTIES TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles")
     # These seven h5policy unit checks are synthetic and in-memory: they need
     # only poke, not h5py or the generated corpus, so CI's `checks` job (which
     # excludes ^h5policy_regression$) still exercises them.
@@ -516,7 +522,6 @@ if(POKE_EXECUTABLE)
         )
         set_tests_properties(h5policy_report_wrapper_regression PROPERTIES TIMEOUT 30)
     endif()
-
     message(STATUS "shared pickle regression tests enabled (poke: ${POKE_EXECUTABLE})")
 else()
     message(STATUS "shared pickle regression tests skipped (needs poke)")

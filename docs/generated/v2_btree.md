@@ -12,8 +12,7 @@ the version 1 B-tree used for new indexing needs introduced in HDF5
   type, node geometry, depth, and root node address.
 - **Leaf node** (signature 'BTLF') — stores up to the configured
   maximum records with no child pointers.
-- **Internal node** (signature 'BTIN') — stores records interleaved
-  with child pointers, each carrying the record count of the child
+- **Internal node** (signature 'BTIN') — stores records followed by an array of child pointers, each carrying the record count of the child
   node and, for nodes deeper than level 1, the total record count of
   the child's subtree.
 
@@ -25,7 +24,11 @@ header messages (type 7), indexed-attribute names and creation order
 
 The global variables `global_bt2_*` must be set correctly before
 mapping any node. `print_v2_btree(addr#B)` handles this automatically
-by reading the header first.
+by reading the header first. An empty tree has no root node to map.
+The maximum number of records in a leaf determines the direct child-count
+width for the whole tree. The subtree count instead uses the maximum total
+for the child level: `set_bt2_depth` selects its width when descending or
+returning to the parent. Pointers to leaves omit the subtree count.
 
 The decoder verifies the lookup3 metadata checksum on each header,
 leaf, and internal node before accepting its fields.
@@ -76,7 +79,7 @@ Rows containing variable-width fields are schematic. `O` is the size of offsets;
 
 Pickle type: `bt2_internal`.
 
-Version 2 B-tree internal node (signature 'BTIN'). Stores records interleaved with `global_bt2_nrec + 1` child pointers. The child- pointer layout depends on the node's depth: depth-1 nodes use `child_ptr_d1`; deeper nodes use `child_ptr_dn`. Before mapping, set `global_bt2_depth` and `global_bt2_nrec` to the values for this node.
+Version 2 B-tree internal node (signature 'BTIN'). Stores records followed by `global_bt2_nrec + 1` child pointers. The child- pointer layout depends on the node's depth: depth-1 nodes use `child_ptr_d1`; deeper nodes use `child_ptr_dn`. Before mapping, set `global_bt2_depth` and `global_bt2_nrec` to the values for this node.
 
 **Fields: Version 2 B-tree Internal Node**
 
@@ -344,3 +347,19 @@ Generic fallback record used when the record type is unknown or unhandled. Store
 | Field | Pickle identifier | Description |
 |-------|-------------------|-------------|
 | Data | `data` | Raw record bytes (`global_bt2_record_size` bytes). |
+
+
+## Computed Child Counter Widths
+
+Pickle type: `bt2_widths_t`.
+
+In-memory result of computing the geometry, not an on-disk structure.
+
+**Fields: Computed Child Counter Widths**
+
+| Field | Pickle identifier | Description |
+|-------|-------------------|-------------|
+| Status | `status` | Zero on success; nonzero for invalid geometry or overflow. |
+| Leaf Max | `leaf_max` | Maximum number of records in a leaf. |
+| Node Bytes | `node_bytes` | Bytes in the immediate child record count. |
+| Subtree Bytes | `subtree_bytes` | Bytes in the cumulative child record count; zero when absent. |

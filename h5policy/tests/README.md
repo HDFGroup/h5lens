@@ -164,7 +164,8 @@ targets: `h5policy_datatype_regression`, `h5policy_messages_regression`,
 `h5policy_reached_regression`, `h5policy_consumer_regression`, and
 `h5policy_paths_regression`. So does the timeout/argument wrapper check,
 `h5policy_report_wrapper_regression`. They run independently of
-`h5policy_regression` and need neither `h5py` nor the generated corpus.
+`h5policy_regression` and need neither `h5py` nor the generated corpus, so a
+CI run that excludes `h5policy_regression` still exercises them.
 
 Two self-contained `h5py`-backed checks also have CTest targets,
 `h5policy_snod_unequal_widths_regression` and
