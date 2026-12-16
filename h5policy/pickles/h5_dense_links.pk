@@ -1096,31 +1096,6 @@ fun h5policy_frhp_locate = (int ios, H5PolicyProfile profile,
     return 0xffffffffffffffffUL;
 }
 
-/* Minimum bytes for the "records in child node" field of a v2 B-tree child
-   pointer (mirrors H5B2's fixed-point sizing).  */
-fun h5policy_bt2_nrec_bytes = (uint<64> node_sz, uint<64> rec_sz) uint<64>:
-{
-    var o = global_sizeof_offsets as uint<64>;
-    var bytes = 1UL;
-    var prev = 0UL;
-    while (bytes != prev)
-        {
-            prev = bytes;
-            var ptr_sz = o + bytes;
-            if (node_sz < 10UL + ptr_sz || rec_sz + ptr_sz == 0UL)
-                return bytes;
-            var max_nrec = (node_sz - 10UL - ptr_sz) / (rec_sz + ptr_sz);
-            bytes = 1UL;
-            var thresh = 256UL;
-            while (max_nrec >= thresh)
-                {
-                    bytes = bytes + 1UL;
-                    thresh = thresh * 256UL;
-                }
-        }
-    return bytes;
-}
-
 /* The name and creation-order indexes must describe exactly the same heap
    objects.  Record managed-ID identities while walking the name tree, then
    consume them once from the secondary tree. */
@@ -1649,48 +1624,6 @@ fun h5policy_dense_leaf_links = (int ios, H5PolicyProfile profile,
 /* Enumerate dense-link records from every node of the name-indexed v2 B-tree,
    resolve each fractal-heap object, and validate/enqueue it as a link message.
    Recursive geometry is shared with the creation-order walker below. */
-/* v2 B-tree internal child pointers include a variable-width count for records
-   in the child and, for deeper trees, records in the whole child subtree.  This
-   helper mirrors the H5B2 cumulative maximum recurrence to determine that
-   second width from node geometry and tree level.  */
-/* Bytes for the "records in child subtree" field of a v2 B-tree child pointer
-   at a node whose children are height-`level` subtrees (level >= 1).  Ports the
-   spec's cumulative-max recurrence.  */
-fun h5policy_bt2_subtree_bytes = (uint<64> node_sz, uint<64> rec_sz, uint<64> level) uint<64>:
-{
-    var o = global_sizeof_offsets as uint<64>;
-    var u64_max = 0xffffffffffffffffUL;
-    if (level == 0UL || rec_sz == 0UL || node_sz < 10UL)
-        return 0UL;
-    var nrec_bytes = h5policy_bt2_nrec_bytes(node_sz, rec_sz);
-    var cum_max = (node_sz - 10UL) / rec_sz;         /* cum_max[0]: leaf capacity */
-    var subtree_bytes = 0UL;
-    var lv = 1UL;
-    while (lv <= level)
-        {
-            var ptr_sz = o + nrec_bytes + subtree_bytes;
-            if (node_sz < 10UL + ptr_sz || rec_sz + ptr_sz == 0UL)
-                return subtree_bytes;
-            var max_int = (node_sz - 10UL - ptr_sz) / (rec_sz + ptr_sz);
-            if (max_int != 0UL
-                && cum_max > (u64_max - max_int) / (max_int + 1UL))
-                return 8UL;
-            cum_max = ((max_int + 1UL) * cum_max) + max_int;
-            subtree_bytes = 1UL;
-            var thresh = 256UL;
-            while (cum_max >= thresh)
-                {
-                    if (subtree_bytes >= 8UL
-                        || thresh > (u64_max / 256UL))
-                        return 8UL;
-                    subtree_bytes = subtree_bytes + 1UL;
-                    thresh = thresh * 256UL;
-                }
-            lv = lv + 1UL;
-        }
-    return subtree_bytes;
-}
-
 /* Creation-order indexes are independent v2 B-trees, not alternate views of
    the already-validated name tree.  Keep a per-index key set so duplicate
    creation orders are rejected even when they occur in different nodes. */
@@ -1880,11 +1813,9 @@ fun h5policy_dense_corder_node = (int ios, H5PolicyProfile profile,
         }
 
     var o = global_sizeof_offsets as uint<64>;
-    var nrec_bytes = h5policy_bt2_nrec_bytes(node_size, record_size);
-    var sub_bytes = node_depth > 1UL
-                    ? h5policy_bt2_subtree_bytes(node_size, record_size,
-                                                 node_depth - 1UL)
-                    : 0UL;
+    var widths = bt2_calc_widths(node_size, record_size, node_depth);
+    var nrec_bytes = widths.node_bytes;
+    var sub_bytes = widths.subtree_bytes;
     var ptr_size = node_depth == 0UL ? 0UL : o + nrec_bytes + sub_bytes;
     var recs = h5policy_checked_mul_u64(
         nrec, record_size, 0xffffffffffffffffUL,
@@ -2212,10 +2143,9 @@ fun h5policy_dense_links_node = (int ios, H5PolicyProfile profile,
         }
 
     var o = global_sizeof_offsets as uint<64>;
-    var nrec_bytes = h5policy_bt2_nrec_bytes(node_size, record_size);
-    var sub_bytes = node_depth > 1UL
-                    ? h5policy_bt2_subtree_bytes(node_size, record_size, node_depth - 1UL)
-                    : 0UL;
+    var widths = bt2_calc_widths(node_size, record_size, node_depth);
+    var nrec_bytes = widths.node_bytes;
+    var sub_bytes = widths.subtree_bytes;
     var ptr_size = o + nrec_bytes + sub_bytes;
     var recs = h5policy_checked_mul_u64(nrec, record_size, 0xffffffffffffffffUL,
                                         "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
@@ -2439,11 +2369,9 @@ fun h5policy_frhp_huge_node = (int ios, H5PolicyProfile profile,
         }
 
     var o = global_sizeof_offsets as uint<64>;
-    var nrec_bytes = h5policy_bt2_nrec_bytes(node_size, record_size);
-    var sub_bytes = node_depth > 1UL
-                    ? h5policy_bt2_subtree_bytes(node_size, record_size,
-                                                 node_depth - 1UL)
-                    : 0UL;
+    var widths = bt2_calc_widths(node_size, record_size, node_depth);
+    var nrec_bytes = widths.node_bytes;
+    var sub_bytes = widths.subtree_bytes;
     var ptr_size = node_depth == 0UL ? 0UL : o + nrec_bytes + sub_bytes;
     var recs = h5policy_checked_mul_u64(
         nrec, record_size, 0xffffffffffffffffUL,

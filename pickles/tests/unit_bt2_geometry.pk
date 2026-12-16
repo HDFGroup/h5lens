@@ -1,0 +1,91 @@
+/* Native test-class records are uint64 keys. Strict node mapping also
+ * checks the native checksum just beyond the last decoded field. */
+load "common.pk";
+load "v2_btree.pk";
+var ios = open("nodes.bin");
+set_global_sizeof_offsets(8UB);
+set_global_sizeof_lengths(8UB);
+fun check_bt = (int ok, string what) void: {
+    if (!ok) { printf("FAIL: %s\n", what); exit(1); }
+};
+
+var hdr = bt2_hdr @ 195#B;
+set_bt2_nrec(hdr.num_root_records);
+var wide = bt2_internal @ bytes_to_off(hdr.root_addr_raw);
+check_bt(wide'size == 38#B && bytes_to_u64_le(wide.records[0].data) == 12UL,
+         "wide root extent and separator");
+fun check_leaf = (child_ptr_d1 p, uint<64> width, uint<64> count, uint<64> first) void: {
+    check_bt(p.nrec_in_child_raw'length == width && bytes_to_u64_le(p.nrec_in_child_raw) == count,
+             "immediate counter");
+    set_bt2_depth(0UH);
+    set_bt2_nrec(count as uint<16>);
+    var lf = bt2_leaf @ bytes_to_off(p.child_addr_raw);
+    check_bt(lf'size == (10UL + 8UL * count)#B, "leaf extent");
+    for (r in lf.records) {
+        check_bt(bytes_to_u64_le(r.data) == first, "leaf key");
+        first += 1UL;
+    }
+};
+check_leaf(wide.children.d1[0], 2UL, 12UL, 0UL);
+set_bt2_depth(1UH); set_bt2_nrec(1UH);
+check_leaf(wide.children.d1[1], 2UL, 19UL, 13UL);
+
+var deep = bt2_hdr @ 6425#B;
+set_bt2_nrec(deep.num_root_records);
+var root = bt2_internal @ bytes_to_off(deep.root_addr_raw);
+check_bt(root'size == 40#B && bytes_to_u64_le(root.records[0].data) == 79UL,
+         "depth-three root extent and key");
+check_bt(root.children.dn[1].nrec_in_child_raw'length == 1UL
+         && bytes_to_u64_le(root.children.dn[1].nrec_in_subtree_raw) == 90UL,
+         "second root pointer");
+var p = root.children.dn[0];
+check_bt(p.nrec_in_subtree_raw'length == 2UL && bytes_to_u64_le(p.nrec_in_subtree_raw) == 79UL,
+         "root subtree counter");
+set_bt2_depth(2UH); set_bt2_nrec(bytes_to_u64_le(p.nrec_in_child_raw) as uint<16>);
+var mid = bt2_internal @ bytes_to_off(p.child_addr_raw);
+check_bt(mid'size == 38#B && bytes_to_u64_le(mid.records[0].data) == 39UL,
+         "depth-two extent and key");
+var q = mid.children.dn[0];
+check_bt(q.nrec_in_subtree_raw'length == 1UL && bytes_to_u64_le(q.nrec_in_subtree_raw) == 39UL,
+         "lower subtree counter");
+set_bt2_depth(1UH); set_bt2_nrec(bytes_to_u64_le(q.nrec_in_child_raw) as uint<16>);
+var bottom = bt2_internal @ bytes_to_off(q.child_addr_raw);
+check_bt(bottom'size == 70#B && bytes_to_u64_le(bottom.records[2].data) == 29UL,
+         "depth-one extent and key");
+check_leaf(bottom.children.d1[0], 1UL, 9UL, 0UL);
+
+/* No bytes exist at the undefined address; this must print only the header. */
+var empty_hdr = bt2_hdr @ 9791#B;
+check_bt(bt2_root_is_empty(empty_hdr.root_addr_raw, empty_hdr.num_root_records), "empty root");
+print_v2_btree(9791#B);
+/* bt2_root_state classifies without raising; bt2_root_is_empty stays strict. */
+var undef8 = [0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB, 0xFFUB];
+var def8   = [0x40UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+check_bt(bt2_root_state(def8, 3UH) == 0, "root state non-empty");
+check_bt(bt2_root_state(undef8, 0UH) == 1, "root state empty");
+check_bt(bt2_root_state(undef8, 3UH) == -1, "root state undef addr, records");
+check_bt(bt2_root_state(def8, 0UH) == -1, "root state defined addr, no records");
+fun root_is_empty_raises = (byte[] a, uint<16> n) int: {
+    try { bt2_root_is_empty(a, n); return 0; }
+    catch if E_inval { return 1; }
+};
+check_bt(root_is_empty_raises(undef8, 3UH), "root_is_empty raises on undef+records");
+check_bt(root_is_empty_raises(def8, 0UH), "root_is_empty raises on addr+no records");
+check_bt(!root_is_empty_raises(undef8, 0UH), "root_is_empty accepts empty");
+
+/* Degenerate depths report a status but still fill subtree_bytes. */
+var w_ok = bt2_calc_widths(3850UL, 15UL, 2UL);
+check_bt(w_ok.status == 0 && w_ok.leaf_max == 256UL && w_ok.node_bytes == 2UL,
+         "leaf-capacity counter width");
+/* node 50 / record 40: leaf_max 1, pointer 9 bytes, max_int 0 at level 1. */
+var w_zero = bt2_calc_widths(50UL, 40UL, 2UL);
+check_bt(w_zero.status == 2 && w_zero.leaf_max == 1UL
+         && w_zero.subtree_bytes == bt2_limit_enc_size(w_zero.leaf_max),
+         "max_int == 0 status and subtree_bytes");
+/* node 12 / record 1: leaf_max 2, pointer 9 >= avail 2. */
+var w_room = bt2_calc_widths(12UL, 1UL, 2UL);
+check_bt(w_room.status == 2 && w_room.subtree_bytes == 0UL, "no-room status");
+/* Tiny records and a big node overflow uint64 within the depth loop. */
+var w_ovf = bt2_calc_widths(65536UL, 1UL, 40UL);
+check_bt(w_ovf.status == 3 && w_ovf.subtree_bytes == 8UL, "overflow status and subtree_bytes");
+printf("Native B-tree geometry: PASS\n");

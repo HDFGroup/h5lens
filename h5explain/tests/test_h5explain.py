@@ -22,9 +22,13 @@ depend on the libhdf5 that wrote the fixture.  Where a test needs the address
 of a primitive it scans the fixture for that primitive's signature, which is
 independent of h5explain's own decoding.
 """
+import importlib.machinery
+import importlib.util
 import os
+import struct
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -923,6 +927,77 @@ def test_banner_advertises_policy_commands():
                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert "check" in proc.stdout, proc.stdout
     assert "Policy:" in proc.stdout, proc.stdout
+
+
+def jenkins_lookup3(data):
+    """Load the corpus builder's vetted HDF5 lookup3 implementation."""
+    path = os.path.join(
+        REPO, "h5policy", "tests", "cve", "make_cve_2020_10812.py"
+    )
+    loader = importlib.machinery.SourceFileLoader("h5explain_checksum_test", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.jenkins_lookup3(data)
+
+
+def inconsistent_bthd_explain(root_addr, root_records, *flags):
+    """Explain a BTHD whose root address and root record count are patched.
+
+    The checksum is resealed, so a strict mapping still succeeds and `explain`
+    itself must cope with the contradiction.  Returns (rc, output).
+    """
+    with open(fixture("chunked.h5"), "rb") as fh:
+        raw = bytearray(fh.read())
+    off = raw.find(b"BTHD")
+    assert off >= 0 and raw[8] >= 2 and raw[9] == 8 and raw[10] == 8, (
+        "unexpected fixture layout"
+    )
+    # signature 4, version 1, type 1, node 4, record 2, depth 2, split 1,
+    # merge 1, then root address (8), root records (2), total records (8).
+    struct.pack_into("<Q", raw, off + 16, root_addr)
+    struct.pack_into("<H", raw, off + 24, root_records)
+    struct.pack_into("<I", raw, off + 34, jenkins_lookup3(bytes(raw[off:off + 34])))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "bad_bthd.h5")
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        args = [H5EXPLAIN, *flags, "-c", 'gos ("%d")' % off, "-c", "explain", path]
+        proc = subprocess.run(args, capture_output=True, text=True, input="")
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def check_inconsistent_bthd(root_addr, root_records, *flags):
+    rc, out = inconsistent_bthd_explain(root_addr, root_records, *flags)
+    assert rc == 0, out
+    assert "unhandled" not in out, out
+    for field in ("root_addr=", "root_records=", "total_records=", "checksum="):
+        assert field in out, (field, out)
+    assert "inconsistent root header" in out, out
+    assert "Why it matters:" in out and "Next:" in out, out
+    assert "traverse" not in out.split("Next:")[1], out
+    assert 'v2 btree root' not in out, out
+    return out
+
+
+def test_explain_bthd_with_undefined_root_but_records_does_not_raise():
+    undef = 0xFFFFFFFFFFFFFFFF
+    out = check_inconsistent_bthd(undef, 3)
+    assert "root_addr=HADDR_UNDEF" in out, out
+    check_inconsistent_bthd(undef, 3, "--non-strict")
+
+
+def test_explain_bthd_with_defined_root_but_no_records_does_not_raise():
+    check_inconsistent_bthd(0x800, 0)
+    check_inconsistent_bthd(0x800, 0, "--non-strict")
+
+
+def test_explain_bthd_empty_tree_prints_all_fields():
+    rc, out = inconsistent_bthd_explain(0xFFFFFFFFFFFFFFFF, 0)
+    assert rc == 0, out
+    assert "Empty tree: no root node is allocated." in out, out
+    assert "root_addr=HADDR_UNDEF" in out and "checksum=" in out, out
+    assert "inconsistent root header" not in out, out
 
 
 def main():
