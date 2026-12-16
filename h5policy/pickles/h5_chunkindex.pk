@@ -917,24 +917,23 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
                                  4UL, 0xffffffffffffffffUL,
                                  "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
                                  dblk_addr#B, object, "fixed array page size overflow");
-    var all_pages =
-        h5policy_checked_add_u64(h5policy_checked_mul_u64(npages - 1UL, full_page_bytes,
-                                                          0xffffffffffffffffUL,
-                                                          "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
-                                                          dblk_addr#B, object,
-                                                          "fixed array data block size overflow"),
-                                 last_page_bytes, 0xffffffffffffffffUL,
-                                 "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
-                                 dblk_addr#B, object,
-                                 "fixed array data block size overflow");
-    if (all_pages > 0xffffffffffffffffUL - db_prefix)
+    /* Reserve room for the prefix and short last page before sizing the
+       full pages.  Check before multiplying so no saturated intermediate
+       result can trigger the same finding again.  A page includes at least
+       its four-byte checksum, so full_page_bytes is nonzero. */
+    /* Charge for the full-page multiplication and last-page addition, as
+       when these were separate checked operations. */
+    h5policy_walk_tick(2UL);
+    var max_size = 0xffffffffffffffffUL;
+    if (last_page_bytes > max_size - db_prefix
+        || npages - 1UL > (max_size - db_prefix - last_page_bytes) / full_page_bytes)
         {
             h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
                                 dblk_addr#B, object,
                                 "fixed array data block size overflow");
             return ctx;
         }
-    var total_size = db_prefix + all_pages;
+    var total_size = db_prefix + (npages - 1UL) * full_page_bytes + last_page_bytes;
     if (!h5policy_checked_addr_range(dblk_addr, total_size, file_size,
                                      "fixed array paged data block outside file",
                                      dblk_addr#B, object))

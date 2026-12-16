@@ -1,0 +1,75 @@
+/* unit_chunkindex.pk - Validate paged fixed-array extent arithmetic. */
+
+/* Copyright (C) 2026 The HDF Group.  */
+
+/* This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+load h5_policy;
+
+fun write_le = (int ios, uint<64> offset, uint<64> width, uint<64> value) void:
+{
+    var i = 0UL;
+    while (i < width)
+        {
+            byte @ ios : (offset + i)#B = (value .>> (8UL * i)) as byte;
+            i = i + 1UL;
+        }
+}
+
+/* Only the checksummed FAHD and an in-range FADB address are needed.  The
+   walker must reject the declared extent before reading any FADB bytes. */
+fun expect_fa_extent = (string name, uint<64> nelmts, string message) int:
+{
+    var ios = open("*unit-chunkindex*");
+    /* FAHD, version 0, client 0, eight-byte elements, 1024 elements/page. */
+    byte[8] @ ios : 0#B = [0x46UB, 0x41UB, 0x48UB, 0x44UB, 0UB, 0UB, 8UB, 10UB];
+    write_le(ios, 8UL, 8UL, nelmts);
+    write_le(ios, 16UL, 8UL, 28UL);
+    write_le(ios, 24UL, 4UL, lookup3_hashlittle(byte[24] @ ios : 0#B, 0) as uint<64>);
+    byte @ ios : 28#B = 0UB;
+
+    h5policy_reset_findings;
+    var ctx = h5policy_walk_fixed_array_chunks(ios, H5_FORENSIC,
+                                                h5policy_new_walk_context,
+                                                0UL, 0#B, "/data");
+    close(ios);
+    var n = h5policy_finding_codes'length;
+    if (n == 1UL && h5policy_finding_codes[0] == "H5_CORRUPT_LENGTH_OVERFLOW"
+        && h5policy_finding_offsets[0] == 28UL && h5policy_finding_messages[0] == message)
+        {
+            printf("PASS %s\n", name);
+            return 0;
+        }
+    printf("FAIL %s (%u64d finding(s))\n", name, n);
+    return 1;
+}
+
+set_global_sizeof_offsets(8UB);
+set_global_sizeof_lengths(8UB);
+
+var overflow = "fixed array data block size overflow";
+/* Adjacent counts: the first fits in uint64 with seven bytes to spare (but
+   cannot fit in this image); the second adds eight bytes, wrapping to zero
+   only when the bitmap and prefix are included. */
+var failures = expect_fa_extent("representable size reaches file bounds check",
+                                0x1ffbe0880e7622c2UL, "fixed array paged data block outside file");
+failures += expect_fa_extent("prefix addition overflows", 0x1ffbe0880e7622c3UL, overflow);
+/* With these counts, the pages alone overflow: first when the short page is
+   added, then even before the short page is counted. */
+failures += expect_fa_extent("last-page addition overflows once", 0x1ffc007ff001ffc0UL, overflow);
+failures += expect_fa_extent("full-page product overflows once", 0x1ffc007ff00203bfUL, overflow);
+if (failures != 0)
+    exit(1);
+printf("UNIT CHUNKINDEX: all passed\n");

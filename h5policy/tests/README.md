@@ -89,6 +89,8 @@ controlled outcome; a change that alters any decision is surfaced for review.
 - `unit_consumer.pk` — synthetic consumer-boundary checks for activation and
   deny-by-default behavior.
 - `unit_fsinfo.pk` — file-space-info message validation and version checks.
+- `unit_chunkindex.pk` — fixed-array data-block size arithmetic, including the
+  wrap past the prefix and single emission of the overflow finding.
 - `unit_reached.pk` — reached-structure accounting and completeness checks.
 - `unit_seam.pk` — direct in-process analysis seam checks.
 - `_check.py` — shared report and expectation assertions used by the corpus

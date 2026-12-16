@@ -1330,6 +1330,7 @@ records:
       - {path: h5policy/tests/expected/malformed-bad_fixed_array_extent_mismatch.yml, asserts: chunk.fixed_array_capacity}
       - {path: h5policy/tests/expected/malformed-chunk_data_over_metadata.yml, asserts: chunk.data_disjoint_from_metadata}
       - {path: h5policy/tests/expected/malformed-fixed_array_paged_element_over_metadata.yml, asserts: chunk.data_disjoint_from_metadata}
+      - {path: h5policy/tests/expected/malformed-fixed_array_paged_size_wrap.yml, asserts: chunk.size_arithmetic}
       - {path: h5policy/tests/expected/malformed-chunk_data_over_other_dataset.yml, asserts: chunk.data_disjoint_from_data}
       - {path: h5policy/tests/expected/malformed-chunk_duplicate_key_offset.yml, asserts: chunk.key_order}
       - {path: h5policy/tests/expected/malformed-chunk_internal_separator_order.yml, asserts: chunk.key_order}

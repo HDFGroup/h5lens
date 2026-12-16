@@ -2141,6 +2141,8 @@ def _gen_malformed(root):
         f"{root}/malformed/contiguous_data_over_metadata.h5")
     _make_fixed_array_paged_element_over_metadata(
         f"{root}/malformed/fixed_array_paged_element_over_metadata.h5")
+    _make_fixed_array_paged_size_wrap(
+        f"{root}/malformed/fixed_array_paged_size_wrap.h5")
     _make_chunk_data_over_other_dataset(
         f"{root}/malformed/chunk_data_over_other_dataset.h5")
     _make_fsm_section_relative_addr(
@@ -10688,6 +10690,71 @@ def _make_fixed_array_paged_element_over_metadata(path):
     body_end = page0 + page_nelmts * elmt_size
     raw[body_end:body_end + 4] = _jenkins_lookup3()(
         bytes(raw[page0:body_end])).to_bytes(4, "little")
+    _patch(path, bytes(raw))
+
+
+def _make_fixed_array_paged_size_wrap(path):
+    """Fixed-array header whose element count makes the paged data-block size
+    wrap uint64 once the prefix is added.
+
+    REGRESSION GUARD for the validator's wrap guard.  The pages alone fit in
+    uint64, so the checked multiply and add that size them stay silent; only
+    db_prefix + all_pages wraps.  The sum equals exactly 2**64, so it wraps
+    to 0 bytes, which trivially passes the file-range check.  Without the
+    guard the block looks empty and is walked as if it were valid.  The guard
+    must report the overflow exactly once.
+
+    Both FAHD `nelmts` and the dataspace `Dim Max` are patched, with the FAHD
+    and object-header checksums repaired, so the fixture trips neither
+    H5_CORRUPT_BAD_CHECKSUM nor H5_CORRUPT_FIXED_ARRAY_EXTENT_MISMATCH."""
+    nelmts_bad = 0x1ffbe0880e7622c3
+    def _build(h):
+        d = h.create_dataset("d", shape=(4,), maxshape=(20,), chunks=(1,),
+                             dtype="<i4")
+        d[:] = np.arange(4, dtype="<i4")
+    raw = bytearray(_base_bytes(_build, libver="latest"))
+
+    fahd = raw.find(b"FAHD")
+    if fahd < 0:
+        raise RuntimeError("no fixed-array header")
+    o = 8
+    client_id, elmt_size, page_bits = raw[fahd + 5], raw[fahd + 6], raw[fahd + 7]
+    if (client_id, elmt_size, page_bits) != (0, 8, 10):
+        raise RuntimeError(
+            f"unexpected FAHD regime: {(client_id, elmt_size, page_bits)}")
+    dblk = struct.unpack_from("<Q", raw, fahd + 16)[0]
+    if dblk == 0xFFFFFFFFFFFFFFFF or raw[dblk:dblk + 4] != b"FADB" \
+       or len(raw) - dblk < 4:
+        raise RuntimeError(f"no in-file FADB at {dblk:#x}")
+
+    page_nelmts = 1 << page_bits
+    npages = (nelmts_bad + page_nelmts - 1) // page_nelmts
+    last = nelmts_bad - (npages - 1) * page_nelmts
+    db_prefix = 6 + o + (npages + 7) // 8 + 4
+    full_page = page_nelmts * elmt_size + 4
+    all_pages = (npages - 1) * full_page + last * elmt_size + 4
+    wrapped = (db_prefix + all_pages) % 2 ** 64
+    if not (all_pages < 2 ** 64 <= db_prefix + all_pages and wrapped == 0):
+        raise RuntimeError("nelmts no longer wraps only after the prefix")
+
+    struct.pack_into("<Q", raw, fahd + 8, nelmts_bad)
+    raw[fahd + 24:fahd + 28] = _jenkins_lookup3()(
+        bytes(raw[fahd:fahd + 24])).to_bytes(4, "little")
+
+    # v2 dataspace message: type=1, size=20, flags=0, version 2, rank 1,
+    # max-dims-present, simple; then one current and one maximum dimension.
+    pat = b"\x01\x14\x00\x00\x02\x01\x01\x01"
+    off = raw.find(pat)
+    if off < 0:
+        raise RuntimeError("could not locate the dataspace message prefix")
+    if struct.unpack_from("<Q", raw, off + 8)[0] != 4 or \
+       struct.unpack_from("<Q", raw, off + 16)[0] != 20:
+        raise RuntimeError("seed no longer has shape (4,) maxshape (20,)")
+    struct.pack_into("<Q", raw, off + 16, nelmts_bad)
+    ohdr = raw.rfind(b"OHDR", 0, off)
+    if ohdr < 0:
+        raise RuntimeError("could not locate containing object header")
+    _fix_v2_ohdr_checksum(raw, ohdr)
     _patch(path, bytes(raw))
 
 
