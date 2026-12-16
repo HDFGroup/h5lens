@@ -102,6 +102,10 @@ controlled outcome; a change that alters any decision is surfaced for review.
   ambiguity, controls, DEL, and uppercase `%HH` encoding.
 - `check_path_encoding.py` — end-to-end strict-UTF-8 JSON and byte round-trip
   checks for arbitrary-byte file and HDF5 object paths.
+- `check_snod_unequal_widths.py` — regression checks for legacy symbol-table
+  entries in files with unequal offset and length widths, `(O=4, L=8)` and
+  `(O=8, L=4)`, written to temporary files with `h5py` and run through
+  `h5policy`.
 - `check_cache_image_docs.py` — a focused documentation contract that checks
   the cache-image boundary text and compares it with live reports from all four
   profiles plus an explicit continuation override.
@@ -135,7 +139,7 @@ then runs every gate in one pass:
 |---|---|
 | corpus generation | every fixture referenced by the tracked expectations is created before consistency checks inspect it |
 | registry consistency | the cross-file constraints, including that the manifest's claim about libhdf5 matches what was measured |
-| unit checks | datatype, message, file-space-info, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
+| unit checks | datatype, message, file-space-info, chunk-index, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
 | byte-path JSON report | arbitrary-byte host and HDF5 paths produce strict UTF-8 JSON and round-trip through `utf-8-percent-v1` |
 | corpus cases | every `expected/*.yml`: decision, exit code, required findings, evidence locations, forbidden outcomes |
 | differential | h5policy's parse against libhdf5 via h5py / h5dump / h5debug |
@@ -156,11 +160,35 @@ The suite is also wired into CTest (top-level `CMakeLists.txt`), so
 `ctest -R h5policy_regression` runs it from a CMake build. The test is skipped
 if `poke` or `python3` + `h5py` are unavailable.
 
-The `h5policy_datatype_regression` and `h5policy_messages_regression` tests run
-`unit_datatype.pk` and `unit_messages.pk` directly with GNU poke. Those files
-are synthetic and in-memory, so they need only `poke` (not `h5py` or the
-generated corpus) and are registered independently of `h5policy_regression`; a
-CI run that excludes `h5policy_regression` still exercises them.
+The eight synthetic in-memory GNU `poke` unit checks have their own CTest
+targets: `h5policy_datatype_regression`, `h5policy_messages_regression`,
+`h5policy_fsinfo_regression`, `h5policy_chunkindex_regression`,
+`h5policy_limits_regression`, `h5policy_reached_regression`,
+`h5policy_consumer_regression`, and `h5policy_paths_regression`. So does the
+timeout/argument wrapper check, `h5policy_report_wrapper_regression`. They run
+independently of `h5policy_regression` and need neither `h5py` nor the
+generated corpus, so a CI run that excludes `h5policy_regression` still
+exercises them.
+
+Two self-contained `h5py`-backed checks also have CTest targets,
+`h5policy_snod_unequal_widths_regression` and
+`h5policy_path_encoding_regression`. They build temporary files and run
+independently of `h5policy_regression` when `poke` and `python3` + `h5py` are
+available.
+
+`h5policy_seam_regression` runs `unit_seam.pk`. It reads three generated corpus
+fixtures (`valid/simple_dataset.h5`, `malformed/bad_btree_key.h5`, and
+`valid/cache_image.h5`), so it declares `DEPENDS h5policy_regression` for local
+CTest runs (generate the corpus first with
+`h5policy/tools/h5policy-gencorpus h5policy/tests` before running
+`ctest -R '^h5policy_seam_regression$'` on its own in a clean checkout). In CI
+it runs directly after `h5policy-gencorpus`.
+
+`check_datatype_recursion_depth.py` and `check_heap_write_path.py` are
+intentionally not standalone CTest targets. They are exact-build `libhdf5`
+C-probe checks that need `h5cc` and deliberately trigger `libhdf5` faults to
+verify the recorded `registry/cases/` defects, so they stay in
+`h5policy/tests/run.sh`.
 
 The smaller `cache_image_docs_regression` CTest test runs the cache-image
 documentation contract directly. It is also part of the top-level
