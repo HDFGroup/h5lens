@@ -10,8 +10,9 @@ An HDF5 file can do more than hold data. By design, a well-formed file can
 instruct the library — during an ordinary read — to **open other files**,
 **reach arbitrary filesystem paths**, or **load and run external code**. These
 are intentional, long-standing features: external datasets and external raw
-storage, virtual datasets (VDS), external links, the multi/family virtual file
-drivers, and dynamically loaded filter / VOL / VFD plugins.
+storage, virtual datasets (VDS), external links, references to objects in other
+files, the multi/family virtual file drivers, and dynamically loaded filter /
+VOL / VFD plugins.
 
 Today the library treats **validity and authorization as the same thing.** If a
 file is well-formed, it is automatically authorized to trigger these actions.
@@ -133,6 +134,11 @@ data compressed with community codecs — Blosc, Zstd, LZ4, bitshuffle, and
 others — distributed as plugins rather than built into the library, so files
 using them are readable wherever the plugin is installed.
 
+**L6 — References to objects in other files.** A reference (`H5Rcreate_object`,
+`H5Rcreate_region`, `H5Rcreate_attr`) stored with the `H5T_STD_REF` datatype can
+point to an object, a region of a dataset, or an attribute in another HDF5 file,
+so data in one file can index or annotate data in related files.
+
 **What this means for the design.** The design cannot be built around an
 allowlist of known-good uses. It must instead **deny by default and fail loudly
 and recoverably**, so that an unanticipated legitimate use surfaces as a clear,
@@ -151,10 +157,10 @@ must satisfy:
    files of differing trust open in one process.
 2. **File-reference family — per-action granularity + path confinement.**
    Controls must gate each file-reference action distinctly — external datasets,
-   external raw storage, virtual datasets, external links, and the multi/family
-   VFD — and, for these, confine *where* a reference may resolve (an allowed
-   prefix; denying `/proc`, `/sys`, `/dev`), with care for absolute paths, `..`
-   escapes, and symlinks.
+   external raw storage, virtual datasets, external links, references to objects
+   in other files, and the multi/family VFD — and, for these, confine *where* a
+   reference may resolve (an allowed prefix; denying `/proc`, `/sys`, `/dev`),
+   with care for absolute paths, `..` escapes, and symlinks.
 3. **Code-execution family — allow/deny of dynamic plugin loading.**
    Dynamically loaded filter / VOL / VFD plugins are the code-execution family:
    the risk is running untrusted *code*. The control must be a per-file
@@ -248,18 +254,20 @@ considerations):
 
 The inventory sorts the actions into two families. A **file-reference action**
 is one where the file names another file or path and the library opens it:
-external storage, a VDS source, an external-link target, or a multi/family
-member file. A **code-execution action** is one where the library runs code that is not part
-of it: a non-core filter, which the file names, or a VOL connector or VFD loaded
-as a plugin, which the application or its environment selects and which then
-handles the file's bytes. The two families need different controls, as the
-table's Control column and the notes below it show.
+external storage, a VDS source, an external-link target, an external reference's
+target, or a multi/family member file. A **code-execution action** is one where
+the library runs code that is not part of it: a non-core filter, which the file
+names, or a VOL connector or VFD loaded as a plugin, which the application or
+its environment selects and which then handles the file's bytes. The two
+families need different controls, as the table's Control column and the notes
+below it show.
 
 | Action | Family | Control | Current default | Proposed default (nothing declared) |
 |---|---|---|---|---|
 | External storage read or write (a dataset's raw bytes in a separate file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Virtual dataset (VDS) source open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | External link traversal | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
+| External reference dereference (an object, region, or attribute reference that names another file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Multi / family VFD member open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
 | Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
@@ -278,6 +286,15 @@ Three things the table makes explicit:
   connector even replaces the layer the other gates live in. The policy lets an
   application keep an untrusted file off third-party connector and driver code,
   whatever the environment selected.
+- **The external-reference row covers references read from a file.** A reference
+  names another file when it points to an object in a file other than the one it
+  is stored in; that file's name is then stored in the reference's bytes.
+  Reading such references with `H5Dread` or `H5Aread` is inspection; following
+  one with `H5Ropen_object`, `H5Ropen_region`, `H5Ropen_attr`,
+  `H5Rget_obj_type3`, or `H5Rget_obj_name` opens the named file, and that open
+  is the crossing. A reference the application builds itself, or passes in
+  through `H5Rdecode`, names a file the application chose, as the names it gives
+  `H5Pset_fapl_multi` do (Section 2.1).
 - **The proposed default is the behavior when the application declares
   nothing.** The policy profiles (Section 3) adjust these, within the invariant
   that a denied action always fails safe and visibly (Section 1.3, requirements
@@ -461,7 +478,7 @@ A freshly created FAPL has **no policy set**: `H5Pget_policy_profile` reports
 `legacy`, preserving current behavior.
 
 For such a FAPL, `H5Pget_policy_value` returns the library default's value,
-today `legacy`'s: all seven `allow_*` fields set to 1 and `allowed_path_prefix`
+today `legacy`'s: all eight `allow_*` fields set to 1 and `allowed_path_prefix`
 `NULL`. It fills in that value, rather than leaving the fields empty, because
 the value getter always reports the policy that applies at open (see "Setting
 and querying" below), and for an unset FAPL that is the library default. Empty
@@ -510,8 +527,8 @@ policy value, which an application can also set directly. That value carries
 exactly the controls this RFC governs, and nothing else:
 
 - a per-action **allow/deny** for each inventoried action — external storage,
-  virtual datasets, external links, the multi/family VFD, dynamic filter
-  plugins, VOL connector plugins, and VFD plugins; and
+  virtual datasets, external links, external references, the multi/family VFD,
+  dynamic filter plugins, VOL connector plugins, and VFD plugins; and
 - an **allowed prefix** for the file-reference actions — the one
   path-confinement setting the application controls. The rest of path
   confinement (the built-in deny list for paths such as `/proc`,
@@ -529,6 +546,7 @@ typedef struct {
     uint8_t     allow_external_storage;
     uint8_t     allow_vds;
     uint8_t     allow_external_links;
+    uint8_t     allow_external_references;
     uint8_t     allow_multi_family_vfd;
     uint8_t     allow_dynamic_filters;
     uint8_t     allow_vol_plugins;
@@ -642,6 +660,7 @@ consults the policy in force before proceeding:
 | External storage | external-file-list read and write path | raw bytes would be read from, or written to, an external file |
 | Virtual dataset (VDS) | source-dataset open | a source file would be opened to satisfy a read or a write |
 | External link | link traversal | the link would be followed to open its target |
+| External reference | reference dereference: the library's reopen of the referenced file, reached from `H5Ropen_object`, `H5Ropen_region`, `H5Ropen_attr`, `H5Rget_obj_type3`, and `H5Rget_obj_name` | a file named in a reference read from the file would be opened |
 | Multi/family VFD | driver selection at open; member open | the open would use the multi or family driver; a member file named in the file would be opened |
 | Dynamic filter plugin | filter pipeline / plugin loader | a non-core filter (dynamically loaded, cached, or application-registered) would be loaded or invoked |
 | VOL connector plugin | connector selection at open | the open would use a VOL connector that was loaded as a plugin |
@@ -650,11 +669,12 @@ consults the policy in force before proceeding:
 **The gate fires at the crossing, not on inspection.** Enforcement triggers when
 the library would *perform* the action — open the external file, follow the link,
 load the plugin — not when an application merely reads metadata that *describes*
-it. Reading a dataset's shape, datatype, or filter list, or an external link's
-stored target, is inspection and stays available under every profile; only the
-crossing itself is gated. This keeps a denying profile compatible with safe
-inspection (Section 3.5) and makes the denial deterministic — it occurs exactly
-when, and only when, the boundary would be crossed.
+it. Reading a dataset's shape, datatype, or filter list, an external link's
+stored target, or the references a dataset holds, including the file names in
+them, is inspection and stays available under every profile; only the crossing
+itself is gated. This keeps a denying profile compatible with safe inspection
+(Section 3.5) and makes the denial deterministic — it occurs exactly when, and
+only when, the boundary would be crossed.
 Example [A.2.1](#ex-a21) shows which calls succeed and which one is denied.
 
 **Path confinement (file-reference actions).** For the file-reference
@@ -662,48 +682,13 @@ family, a permitted action is additionally constrained in *where* it may resolve
 Confinement covers **local filesystem** references:
 
 - an **allowed prefix** — the root supplied with `confined`, or a custom value's
-  `allowed_path_prefix` (Section 3.3) — under which the resolved target must lie,
-  matched by whole path component (a prefix of `/srv/jobs/17` does not admit
-  `/srv/jobs/170`). The prefix is absolute, and its text is tidied when it is
-  set the same way as a reference's (below): made absolute and `..` segments
+  `allowed_path_prefix` (Section 3.3) — under which the resolved target must
+  lie, matched by whole path component (a prefix of `/srv/jobs/17` does not
+  admit `/srv/jobs/170`). The prefix is absolute, and its text is tidied when it
+  is set the same way as a reference's (below): made absolute and `..` segments
   collapsed, as text, without following symbolic links, so `/tmp/job17` stays
   `/tmp/job17`. It is the application's own declaration and is taken as given.
-  When the policy is resolved at open (Section 4.1), the library opens the
-  prefix directory once, following any symbolic links within the prefix, and
-  holds that directory for the file's lifetime; every confined reference is
-  opened beneath it. The open thus gives the prefix two names: the text as
-  written and the path it resolved to. A reference matches the prefix if it lies
-  under either name — on macOS, both `/tmp/job17` and `/private/tmp/job17` — and
-  both lead into the same held directory. Both names are needed because a
-  reference is also tidied without following links, so one spelled through the
-  resolved path, or made absolute through `getcwd()`, would not match the
-  written name alone (Example [A.3.2](#ex-a32)). Each reference is then handled
-  in two steps: its text is checked against the two names, which decides whether
-  it is inside the root, and the part after the root is opened beneath the held
-  directory, which decides what is read. For a reference to
-  `/private/tmp/job17/data/a.bin`, the check finds it under the resolved name,
-  and the library opens `data/a.bin` beneath the held directory; `/etc/passwd`
-  is under neither name and is refused without being opened. Because the
-  directory is held, a later change to a symbolic link within the prefix does
-  not affect a file already open; the next open resolves the prefix again. A
-  reopen of a file that is already open also resolves its prefix, and matches
-  the open file's policy only if that is the same directory (device and inode on
-  POSIX), so the same prefix text pointing somewhere new fails, and a different
-  prefix text that names the same directory succeeds (Section 3.2). On a match,
-  the reopen uses the held directory already in the shared state and closes the
-  one it opened for the comparison. The held directory is a handle the library
-  owns — on POSIX, a read-only directory descriptor opened close-on-exec — and
-  is never exposed: a FAPL, including one from `H5Fget_access_plist` or
-  `H5Pcopy`, holds only the prefix text. The handle is reference-counted: the
-  file's shared state holds one reference, along with the snapshot, and each
-  file opened through the file (an external-link target or VDS source) takes its
-  own rather than resolving the prefix again. The shared state releases its
-  reference when it is destroyed, after the last open of the file closes, or
-  when the open fails; the directory is closed when the last reference is
-  released, so it stays valid for a child still in use after the parent closes.
-  If the prefix directory cannot be opened, or resolves at open to a path on the
-  deny list (as a prefix that is itself a symbolic link into `/dev` would),
-  every reference that needs it is refused;
+  At open, the library turns it into a **held directory** (below);
 - a **deny list** of always-refused paths: `/proc`, `/sys`, and `/dev`. It
   applies under every policy that restricts anything, including a custom value
   with no prefix, but not under `legacy`, which keeps historical behavior. It is
@@ -714,13 +699,53 @@ Confinement covers **local filesystem** references:
 - each reference is **canonicalized** — made absolute and `..` segments
   collapsed, as text, without resolving symbolic links — so it cannot escape the
   prefix through `..` (the prefix's own symbolic links are followed once, when
-  the prefix directory is opened, as above); and
+  the prefix directory is opened, below); and
 - a confined reference **does not follow symbolic links**: a symlink in the path
   beneath the allowed prefix — or anywhere in the path when there is no prefix —
   is refused (Example [A.3.5](#ex-a35)); a symlink within the prefix itself is
   the application's own choice and is followed. This removes the symlink-swap
   race by construction, and the reference is opened against the resolved,
   verified target rather than re-resolved from a path string.
+
+**The held prefix directory.** When the policy is resolved at open (Section
+4.1), the library opens the prefix directory once and holds it for the file's
+lifetime:
+
+- **Opening it.** Symbolic links within the prefix are followed, once; they are
+  the application's own choice. If the directory cannot be opened, or resolves
+  to a path on the deny list (as a prefix that is itself a symbolic link into
+  `/dev` would), every reference that needs it is refused.
+- **Two names.** The prefix then has two names: the text as written and the path
+  it resolved to (on macOS, `/tmp/job17` and `/private/tmp/job17`). Both are
+  needed because a reference is tidied without following links, so one spelled
+  through the resolved path, or made absolute through `getcwd()`, would not
+  match the written name alone (Example [A.3.2](#ex-a32)).
+- **Checking a reference.** A reference is handled in two steps. Its text is
+  checked against the two names, which decides whether it is inside the root.
+  Then the part after the root is opened beneath the held directory, which
+  decides what is read. For `/private/tmp/job17/data/a.bin`, the check finds it
+  under the resolved name, and the library opens `data/a.bin` beneath the held
+  directory. `/etc/passwd` is under neither name and is refused without being
+  opened.
+- **When a link changes.** Because the directory is held, a later change to a
+  symbolic link within the prefix does not affect a file already open; the next
+  open resolves the prefix again.
+- **Reopening the file.** A reopen resolves its prefix too, and matches the open
+  file's policy only if that is the same directory (device and inode on POSIX).
+  So the same prefix text pointing somewhere new fails, and a different prefix
+  text that names the same directory succeeds (Section 3.2). On a match, the
+  reopen uses the held directory already in the shared state and closes the one
+  it opened for the comparison.
+- **Ownership.** The held directory is a handle the library owns — on POSIX, a
+  read-only directory descriptor opened close-on-exec — and is never exposed. A
+  FAPL, including one from `H5Fget_access_plist` or `H5Pcopy`, holds only the
+  prefix text. The handle is reference-counted: the file's shared state holds
+  one reference, and each file opened through the file (an external-link target,
+  VDS source, or external-reference target) takes its own rather than resolving
+  the prefix again. The shared state releases its reference when the last open
+  of the file closes, or when the open fails; the directory is closed when the
+  last reference is released, so it stays valid for a child still in use after
+  the parent closes.
 
 Only the allowed prefix is the application's to set; the deny list,
 canonicalization, and symlink refusal are library behavior. Three extensions are
@@ -788,23 +813,46 @@ Example [A.2.2](#ex-a22) shows how an application tells a denial from an unsuppo
 policy.
 
 **Propagation to files opened through a file.** When a permitted action opens
-another HDF5 file — an external link's target or a VDS source — the parent
-file's policy must flow into that child open, so trust cannot be escaped in one
-hop. The parent's policy is placed in the FAPL used for the child open before
-that open begins, so it governs the child's own early opens as well
-(Section 4.1). Multi/family member files are not child files in this sense: they
-are parts of the same file, opened during its open under its own resolved
-policy. Where the application has also set an external-link access FAPL, the
-parent's policy still governs the linked file. If the elink FAPL has a policy
-set — any profile, `legacy` included, or a custom value — that differs from the
-parent's, following the link fails with a clear error, as for a conflicting
-reopen (Section 3.2), rather than silently using the parent's policy. An elink
-FAPL with no policy set (`H5_POLICY_UNSET`, Section 3.3) is unaffected, so one
-used only to choose a driver or cache settings for linked files keeps working.
+another HDF5 file — an external link's target, a VDS source, or the target of an
+external reference — the parent file's policy must flow into that child open, so
+trust cannot be escaped in one hop. The parent's policy is placed in the FAPL
+used for the child open before that open begins, so it governs the child's own
+early opens as well (Section 4.1). Multi/family member files are not child files
+in this sense: they are parts of the same file, opened during its open under its
+own resolved policy. Where the application has also set an external-link access
+FAPL, the parent's policy still governs the linked file. If the elink FAPL has a
+policy set — any profile, `legacy` included, or a custom value — that differs
+from the parent's, following the link fails with a clear error, as for a
+conflicting reopen (Section 3.2), rather than silently using the parent's
+policy. An elink FAPL with no policy set (`H5_POLICY_UNSET`, Section 3.3) is
+unaffected, so one used only to choose a driver or cache settings for linked
+files keeps working.
 Letting the elink FAPL *tighten* a linked file is a possible later refinement,
 not proposed here.
 Examples [A.5.2](#ex-a52), [A.5.3](#ex-a53), and [A.5.6](#ex-a56) show propagation, the external-link FAPL, and
 a virtual dataset.
+
+An external reference is followed after it has been read, possibly after the
+file it came from has closed, so the library records the source file's policy
+and access mode in each external reference when `H5Dread` or `H5Aread` decodes
+it. Following the reference opens the target under that recorded policy. libhdf5
+opens the target with the reference access property list passed to
+`H5Ropen_object` and the related calls; that list is treated like an
+external-link FAPL: a list with no policy set changes nothing, and one whose
+policy differs from the recorded one makes following the reference fail. If the
+target file is already open, the reopen rule applies (Section 3.2).
+
+libhdf5 today opens a reference's target read-write, whatever the source file's
+access mode. When the source file's policy denies or confines any action,
+following an external reference instead opens the target read-only if the source
+file was opened read-only, and read-write if it was opened read-write, as
+external-link targets and VDS sources are by default. If the target is already
+open, the reference joins that open when it asks for no more access than the
+open has, and the target keeps the access mode it already has; a read-write
+request on a file already open read-only fails, as any such reopen does in
+libhdf5 today. Under `legacy`, or with no policy set, the target is opened
+read-write, as today. Example [A.5.7](#ex-a57) follows an external reference
+under `confined`.
 
 ### 3.5 Detectability
 
@@ -812,9 +860,14 @@ a virtual dataset.
 **whether reading it would cross a trust boundary — which action, and where —
 without performing the crossing.** For a dataset: does it use external or virtual
 storage, and at what path(s)? For a group or link: is there an external link, and
-to what target? For the file: is it a multi/family container, and does a
-pipeline use a non-core filter? Every answer is drawn from metadata alone — no
-external file is opened and no plugin is loaded.
+to what target? For a dataset or attribute: does its datatype hold references? A
+reference may name another file, but which file is stored in the data, not the
+metadata, so the query reports only that the object holds references; an
+application that wants to know where they point reads them and asks each one
+with `H5Rget_file_name`, which opens nothing. The lightweight check reports
+`UNDETERMINED` for such an object. For the file: is it a multi/family container,
+and does a pipeline use a non-core filter? Every answer is drawn from metadata
+alone — no external file is opened and no plugin is loaded.
 
 **It is inspection, so it works under any policy.** Because detection reads only
 metadata — the same inspection §3.4 leaves ungated — it succeeds even under
@@ -872,34 +925,34 @@ here. The approach adds the policy to the existing plugin module: a profile or
 value set on a FAPL, snapshotted at open, consulted when a filter would load. Its
 strength is reuse — it builds on the module that already owns plugin loading, the
 mechanism is already worked out, and the change is additive. Its weakness is scope: the
-policy also governs external storage, VDS, external links, and the multi/family
-VFD — actions with no connection to plugin loading — so housing a library-wide
-policy in the plugin module is a poor fit. The functions would carry an `H5PL`
-prefix while governing things that are not plugins, and the plugin module would
-hold a policy of which it uses only one part.
+policy also governs external storage, VDS, external links, external references,
+and the multi/family VFD — actions with no connection to plugin loading — so
+housing a library-wide policy in the plugin module is a poor fit. The functions
+would carry an `H5PL` prefix while governing things that are not plugins, and
+the plugin module would hold a policy of which it uses only one part.
 
 **Option B — a dedicated, library-wide policy interface (recommended).** Give the
 policy its own interface: the property lives on the file access property list
 (`H5Pset_policy_profile` and `H5Pset_policy_value`, and their getters), and the
 detectability queries live on the object and file layers (`H5Oget_crossings`,
 `H5Fget_crossing_status`, and the rest). This interface **owns** the policy value;
-each subsystem **consumes** the part that bears on it — the external-storage, VDS,
-external-link, and multi/family sites consume the file-reference controls, and the
-plugin layer (H5PL) consumes the three plugin controls at its own chokepoints.
-The result is honest naming, the right architectural home for a whole-file
-concern, a plugin module left focused on plugins, and all seven actions covered
-uniformly. The cost is
-a new public surface to design and maintain.
+each subsystem **consumes** the part that bears on it — the external-storage,
+VDS, external-link, external-reference, and multi/family sites consume the
+file-reference controls, and the plugin layer (H5PL) consumes the three plugin
+controls at its own chokepoints. The result is honest naming, the right
+architectural home for a whole-file concern, a plugin module left focused on
+plugins, and all eight actions covered uniformly. The cost is a new public
+surface to design and maintain.
 
 **This RFC recommends Option B.** The deciding reason is scope: the policy is a
 property of *the whole open file*, spanning actions across several subsystems —
-storage, VDS, external links, the multi/family VFD, and plugins — not a
-plugin-loading setting. Housing it in the plugin module would make the naming
-misleading and leave the plugin layer holding controls it never uses. The prior
-H5PL proposal reaches the same doubt in its own open questions, asking whether a
-cross-module policy should sit in H5PL at all, or in a dedicated interface that
-H5PL merely consumes from. The names used throughout Sections 3.2–3.5 are the
-Option-B forms.
+storage, VDS, external links, references, the multi/family VFD, and plugins —
+not a plugin-loading setting. Housing it in the plugin module would make the
+naming misleading and leave the plugin layer holding controls it never uses. The
+prior H5PL proposal reaches the same doubt in its own open questions, asking
+whether a cross-module policy should sit in H5PL at all, or in a dedicated
+interface that H5PL merely consumes from. The names used throughout Sections
+3.2–3.5 are the Option-B forms.
 
 **The proposed interface.** Option B adds nine functions to the public API. All
 names are illustrative.
@@ -919,7 +972,7 @@ It also adds these types, flag, and errors:
 | Addition | What it is | Section |
 | --- | --- | --- |
 | `H5_policy_profile_t` | the profile enum: `LEGACY`, `CONFINED`, `STRICT`, the output marker `CUSTOM`, and `UNSET` for no policy set | 3.3 |
-| `H5_policy_value_t` | the policy value: seven allow/deny fields and an allowed prefix | 3.3 |
+| `H5_policy_value_t` | the policy value: eight allow/deny fields and an allowed prefix | 3.3 |
 | `H5_policy_support_t` | what the support query returns: one flag per increment | 4.3 |
 | `H5_crossing_report_t`, and the tri-state result | what the detectability queries return | 3.5 |
 | `H5VL_CAP_FLAG_POLICY_ENFORCEMENT` | a VOL capability flag: the connector enforces the policy it receives | 4.1 |
@@ -1116,11 +1169,12 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    after the driver open, when the library finds the existing shared state, and
    before the reopen joins it (Sections 3.2 and 4.1).
 3. **The per-action chokepoints.** Insert the "consult the policy in force, then
-   allow or deny" check at each of the seven action sites in the Section 3.4
-   table — external storage, VDS, external links, the multi/family VFD, dynamic
-   filter plugins, VOL connector plugins, and VFD plugins. The VOL connector and
-   VFD sites, including the check on the multi or family driver itself, run
-   during the open, before the snapshot exists, and consult the resolved value;
+   allow or deny" check at each of the eight action sites in the Section 3.4
+   table — external storage, VDS, external links, external references, the
+   multi/family VFD, dynamic filter plugins, VOL connector plugins, and VFD
+   plugins. The VOL connector and VFD sites, including the check on the multi or
+   family driver itself, run during the open, before the snapshot exists, and
+   consult the resolved value;
    the others, including member files named in the file, consult the snapshot
    (Section 4.1). Record, when a VOL connector or VFD is registered, whether it
    was loaded as a plugin, so that the open can tell.
@@ -1150,7 +1204,12 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    rule applies and the open fails. This is the load-bearing hard part: *every*
    internal-open site must propagate, and a missed site silently reopens the
    hole. An external-link access FAPL that carries a different policy makes
-   following the link fail (Section 3.4).
+   following the link fail (Section 3.4). External references need one more
+   piece: when `H5Dread` or `H5Aread` decodes an external reference, record in
+   it the source file's policy and access mode, and when the reference is
+   followed, open the target under that policy, with that access mode when the
+   policy restricts anything, failing if the reference access property list sets
+   a different policy (Section 3.4).
 7. **A distinct, fail-closed error.** Return a documented error for a policy
    denial — distinguishable from corruption, not-found, and filter-unavailable —
    that names the action and the policy in force; and deny if the policy cannot be
@@ -1194,9 +1253,10 @@ rejected if it:
 
 - denies an action whose gate the release does not provide;
 - sets an allowed prefix before the release provides path confinement;
-- restricts anything while allowing external links or VDS before the release
-  provides trust propagation, because the child file would be opened without the
-  parent's policy and every restriction could be escaped in one hop; or
+- restricts anything while allowing external links, VDS, or external references
+  before the release provides trust propagation, because the child file would be
+  opened without the parent's policy and every restriction could be escaped in
+  one hop; or
 - uses a policy-value layout (`version`) newer than the release understands,
   because the library cannot honor fields it does not know (Section 3.3).
 
@@ -1213,7 +1273,8 @@ typedef struct {
                                   list applies */
     bool     path_confinement; /* increment 2: an allowed prefix can be set */
     bool     propagation;      /* increment 3: the policy carried into external-link
-                                  targets and VDS sources */
+                                  targets, VDS sources, and external-reference
+                                  targets */
 } H5_policy_support_t;
 
 H5_policy_support_t support = { .version = H5_POLICY_VERSION,
@@ -1240,9 +1301,9 @@ increment 1 is held to Section 3.4 in full. The increments follow that split:
 
 | Increment | Adds | Policies the library then accepts |
 | --- | --- | --- |
-| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the seven actions; the **deny list** and symlink refusal for references with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links and VDS are denied whenever anything is restricted, and no allowed prefix is set |
-| 2 | **the allowed prefix** for external storage and multi/family member files: matching, the held prefix directory, and symlink refusal beneath it | adds custom values with an allowed prefix (external links and VDS still denied whenever anything is restricted) |
-| 3 | **trust propagation** into external-link targets and VDS sources, with path confinement of those targets | adds `confined` and every remaining custom value — the full policy space |
+| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the eight actions; the **deny list** and symlink refusal for references with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, and external references are denied whenever anything is restricted, and no allowed prefix is set |
+| 2 | **the allowed prefix** for external storage and multi/family member files: matching, the held prefix directory, and symlink refusal beneath it | adds custom values with an allowed prefix (external links, VDS, and external references still denied whenever anything is restricted) |
+| 3 | **trust propagation** into external-link targets, VDS sources, and external-reference targets, with path confinement of those targets, and the source file's access mode for reference targets | adds `confined` and every remaining custom value — the full policy space |
 
 Three considerations shape this order:
 
@@ -1252,10 +1313,10 @@ Three considerations shape this order:
   external read of Section 1.1), which `strict` denies.
 - **The first increment is still a low-risk walking skeleton.** It proves the
   whole architecture end to end. Its subtlest piece, the plugin gate, is the one
-  the prior H5PL proposal already works out, and the other six deny gates are
-  plain refusals at their crossing sites. The capability-flag check ships here
-  because a non-native connector could otherwise bypass every gate, including
-  this increment's.
+  the prior H5PL proposal already works out, and the other seven deny gates are
+plain refusals at their crossing sites. The capability-flag check ships here
+because a non-native connector could otherwise bypass every gate, including this
+increment's.
 - **Each later increment adds one hard capability and widens the accepted
   policies** without weakening any earlier one: confinement in increment 2, then
   propagation in increment 3.
@@ -1287,14 +1348,20 @@ ship with the increment that adds the control. The suite covers:
     `legacy` included: following the link fails, and the linked file is not
     opened; one with no policy set is followed under the parent's policy
     (Example [A.5.3](#ex-a53));
+  - an external reference read from a file: following it is denied under
+    `strict`, and the target is not opened; under `confined` a target outside
+    the root is denied, one inside it opens under the source file's policy and,
+    when the source was opened read-only, read-only, also after the source file
+    has closed; and a reference access property list with a different policy set
+    makes following it fail (Example [A.5.7](#ex-a57));
   - the cached-plugin back door: a denying file cannot reuse a plugin that an
     earlier file loaded (Example [A.4.3](#ex-a43)); and
   - a non-core filter: denied under a denying profile, loaded under an allowing
     one (Example [A.4.1](#ex-a41)).
 - **Positive (no-false-denial) tests.** Legitimate uses keep working where the
   policy allows them:
-  - external storage, VDS, external links, multi/family, and non-core filters
-    all succeed under permissive and opt-in profiles; and
+  - external storage, VDS, external links, external references, multi/family,
+    and non-core filters all succeed under permissive and opt-in profiles; and
   - a VDS source file that is missing, rather than denied, still gives fill
     values, as today (Section 3.4).
 - **Fail-safe tests.** For every denial:
@@ -1304,9 +1371,9 @@ ship with the increment that adds the control. The suite covers:
   - the absence of a search or open is checked by test-only counters at the
     first point where each gated action would touch the filesystem — the start
     of the plugin search, and each open of an external-storage file, VDS source,
-    external-link target, or member file — which must not change across a denied
-    operation, and, independently on Linux, by tracing the process's file system
-    calls.
+    external-link target, external-reference target, or member file — which must
+    not change across a denied operation, and, independently on Linux, by
+    tracing the process's file system calls.
 - **Snapshot and lifetime tests.** The policy stays the same for as long as a
   file is open:
   - it is fixed at the start of the open: changing or closing the FAPL
@@ -1370,8 +1437,8 @@ ship with the increment that adds the control. The suite covers:
 - **Partial-delivery tests.** In each increment (Section 4.3; Example [A.6.1](#ex-a61)):
   - a policy that asks for a control the release does not provide is rejected
     with the unsupported-policy error, both when set and at open;
-  - a restrictive policy that allows external links or VDS is rejected until
-    propagation ships;
+  - a restrictive policy that allows external links, VDS, or external references
+    is rejected until propagation ships;
   - a value from a newer layout is rejected;
   - from increment 1, a restrictive value that allows a file-reference action
     with no prefix refuses paths on the deny list and symbolic links;
@@ -1434,6 +1501,11 @@ Each new public function and type requires a **reference-manual entry**:
   (`H5Pset_elink_fapl`) that differs from it makes following the link fail
   (Section 3.4). An application might expect its elink policy to take effect, so
   the error message and the documentation must say why the link was refused.
+- **The external-reference interaction** — document that following an external
+  reference read from a file is governed by that file's policy, recorded when
+  the reference was read; that a reference access property list with a different
+  policy makes it fail; and that under a restricting policy the target is opened
+  with the source file's access mode (Section 3.4).
 
 Each entry gives the call's signature, parameters, return value, and the errors it
 can raise.
@@ -1602,7 +1674,7 @@ H5Pset_policy_profile(fapl, H5_POLICY_STRICT, NULL);
 H5Pget_policy_profile(fapl, &p);            /* p == H5_POLICY_STRICT */
 
 H5_policy_value_t v = { .version = H5_POLICY_VERSION, .struct_size = sizeof(v) };
-H5Pget_policy_value(fapl, &v);              /* strict's value: all seven denied */
+H5Pget_policy_value(fapl, &v);              /* strict's value: all denied */
 H5Pset_policy_value(fapl, &v);              /* the FAPL now records H5_POLICY_CUSTOM */
 H5Pget_policy_profile(fapl, &p);            /* p == H5_POLICY_CUSTOM */
 ```
@@ -2028,7 +2100,10 @@ H5Dread(d, H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf);
                                   /* fails: policy denial */
 ```
 
-| Step | Without the symlink rule | With it (this RFC) |
+The table follows the read in two versions of the library: one with only the
+deny list, and this RFC's, which also refuses symlinks.
+
+| What the library does | Deny list only | Deny list + symlink refusal (this RFC) |
 | --- | --- | --- |
 | the deny-list check sees | `/data/in/env`: no `/proc`, passes | the same: passes |
 | the symlink check | (none) | `env` is a symlink and there is no prefix: refused |
@@ -2300,6 +2375,49 @@ so a virtual dataset whose later source files are not yet written keeps working.
 The policy is checked before the filesystem is consulted, so a refused source
 fails the same way whether or not the file exists, and the error reveals nothing
 about which files are present.
+
+#### <a id="ex-a57"></a>A.5.7 Following an external reference
+
+A file has a dataset `/refs` of object references. One points into
+`/srv/jobs/17/b.h5`, the other into `/data/private/results.h5`.
+
+```c
+H5Pset_policy_profile(fapl, H5_POLICY_CONFINED, "/srv/jobs/17");
+hid_t f = H5Fopen("/srv/jobs/17/upload.h5", H5F_ACC_RDONLY, fapl);
+hid_t d = H5Dopen2(f, "/refs", H5P_DEFAULT);
+H5R_ref_t refs[2];
+H5Dread(d, H5T_STD_REF, H5S_ALL, H5S_ALL, H5P_DEFAULT, refs); /* inspection */
+H5Rget_file_name(&refs[1], name, sizeof(name));
+                                      /* name == "/data/private/results.h5" */
+H5Fclose(f);                 /* each reference has recorded the policy */
+
+hid_t o0 = H5Ropen_object(&refs[0], H5P_DEFAULT, H5P_DEFAULT); /* b.h5 */
+hid_t o1 = H5Ropen_object(&refs[1], H5P_DEFAULT, H5P_DEFAULT); /* denied */
+```
+
+| Call | What happens | Why |
+| --- | --- | --- |
+| `H5Ropen_object(&refs[0], …)` | `b.h5` is opened read-only, under `confined` | it lies under the root; read-only because `upload.h5` was opened read-only |
+| `H5Ropen_object(&refs[1], …)` | **denied**; `results.h5` is never opened | it lies outside the root |
+
+The same two calls, with one thing changed:
+
+| Variation | What happens | Why |
+| --- | --- | --- |
+| `upload.h5` opened under `strict` instead | both calls **denied**; no target is opened | `strict` denies following external references |
+| a reference access list with a policy set, passed as the second argument (below) | **fails**, even for `refs[0]` | the list's policy, `legacy`, differs from the one recorded in the reference, `confined` |
+
+```c
+H5Pset_policy_profile(rapl, H5_POLICY_LEGACY, NULL);
+hid_t o = H5Ropen_object(&refs[0], rapl, H5P_DEFAULT);   /* fails */
+```
+
+**Result.** Reading the references, and the file names in them, is inspection.
+Following one opens the file it names, and is checked then, against the policy
+recorded when the reference was read, so it holds after `upload.h5` has closed.
+`b.h5` is opened read-only because `upload.h5` was; libhdf5 today would open it
+read-write. A file opened this way is governed by the source file's policy, as
+an external-link target is (Section 3.4).
 
 ### A.6 Delivery
 
