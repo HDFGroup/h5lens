@@ -488,10 +488,16 @@ if(POKE_EXECUTABLE)
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
-    # unit_datatype.pk is synthetic and in-memory: it needs only poke, not h5py
-    # or the generated corpus.  Registering it on its own (rather than only via
-    # h5policy/tests/run.sh) lets CI's `checks` suite, which excludes
-    # ^h5policy_regression$, still exercise it.
+    add_test(
+        NAME pickle_bt2_geometry
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/test_bt2_geometry.py" "${POKE_EXECUTABLE}"
+    )
+    set_tests_properties(pickle_bt2_geometry PROPERTIES TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles")
+    # unit_datatype.pk and unit_messages.pk are synthetic and in-memory: they
+    # need only poke, not h5py or the generated corpus.  Registering them on
+    # their own (rather than only via h5policy/tests/run.sh) lets CI's `checks`
+    # suite, which excludes ^h5policy_regression$, still exercise them.
     add_test(
         NAME h5policy_datatype_regression
         COMMAND "${POKE_EXECUTABLE}" --quiet -L
@@ -499,6 +505,16 @@ if(POKE_EXECUTABLE)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
     set_tests_properties(h5policy_datatype_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
+    add_test(
+        NAME h5policy_messages_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/unit_messages.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_messages_regression PROPERTIES
         TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )

@@ -24,6 +24,7 @@ type_order:
   - bt2_rec_type10
   - bt2_rec_type11
   - bt2_raw_record
+  - bt2_widths_t
 intro: |
   Version 2 B-trees are a self-describing, checksummed replacement for
   the version 1 B-tree used for new indexing needs introduced in HDF5
@@ -33,8 +34,7 @@ intro: |
     type, node geometry, depth, and root node address.
   - **Leaf node** (signature 'BTLF') — stores up to the configured
     maximum records with no child pointers.
-  - **Internal node** (signature 'BTIN') — stores records interleaved
-    with child pointers, each carrying the record count of the child
+  - **Internal node** (signature 'BTIN') — stores records followed by an array of child pointers, each carrying the record count of the child
     node and, for nodes deeper than level 1, the total record count of
     the child's subtree.
 
@@ -46,7 +46,11 @@ intro: |
 
   The global variables `global_bt2_*` must be set correctly before
   mapping any node. `print_v2_btree(addr#B)` handles this automatically
-  by reading the header first.
+  by reading the header first. An empty tree has no root node to map.
+  The maximum number of records in a leaf determines the direct child-count
+  width for the whole tree. The subtree count instead uses the maximum total
+  for the child level: `set_bt2_depth` selects its width when descending or
+  returning to the parent. Pointers to leaves omit the subtree count.
 
   The decoder verifies the lookup3 metadata checksum on each header,
   leaf, and internal node before accepting its fields.
@@ -66,6 +70,15 @@ layouts:
     note: "Rows containing variable-width fields are schematic. `O` is the size of offsets; `L` is the size of lengths."
 
 types:
+
+  bt2_widths_t:
+    title: Computed Child Counter Widths
+    desc: "In-memory result of computing the geometry, not an on-disk structure."
+    fields:
+      status: {desc: "Zero on success; nonzero for invalid geometry or overflow."}
+      leaf_max: {desc: "Maximum number of records in a leaf."}
+      node_bytes: {desc: "Bytes in the immediate child record count."}
+      subtree_bytes: {desc: "Bytes in the cumulative child record count; zero when absent."}
 
   # ── Header ─────────────────────────────────────────────────────────────────
 
@@ -373,7 +386,7 @@ types:
     title: Version 2 B-tree Internal Node
     desc: >-
       Version 2 B-tree internal node (signature 'BTIN'). Stores records
-      interleaved with `global_bt2_nrec + 1` child pointers. The child-
+      followed by `global_bt2_nrec + 1` child pointers. The child-
       pointer layout depends on the node's depth: depth-1 nodes use
       `child_ptr_d1`; deeper nodes use `child_ptr_dn`. Before
       mapping, set `global_bt2_depth` and `global_bt2_nrec` to the
