@@ -60,6 +60,13 @@ routes:
     scope: local_decode
     evidence: curated
     matches:
+      - "dense attribute creation-order v2 B-tree header checksum field outside block"
+      - "dense attribute creation-order v2 B-tree node checksum field outside block"
+      - "dense attribute v2 B-tree header checksum field outside block"
+      - "dense attribute v2 B-tree internal node checksum field outside block"
+      - "dense attribute v2 B-tree leaf checksum field outside block"
+      - "fractal heap header checksum field outside block"
+      - "fractal heap indirect block checksum field outside block"
       - "fractal heap direct block checksum field outside block"
       # Same invariant, but enforced whether or not the heap checksums its
       # direct blocks -- the prefix exists either way (corpus seed 61).
@@ -79,6 +86,7 @@ routes:
     scope: local_decode
     evidence: curated
     matches:
+      - "fractal heap indirect block outside file"
       - "dense attribute v2 B-tree internal node outside file"
       - "dense attribute creation-order v2 B-tree header outside file"
       - "dense attribute creation-order v2 B-tree node outside file"
@@ -124,6 +132,13 @@ routes:
     scope: local_decode
     evidence: curated
     matches:
+      - "dense link creation-order v2 B-tree header checksum field outside block"
+      - "dense link creation-order v2 B-tree node checksum field outside block"
+      - "dense link huge-object index header checksum field outside block"
+      - "dense link huge-object index node checksum field outside block"
+      - "dense link v2 B-tree header checksum field outside block"
+      - "dense link v2 B-tree internal node checksum field outside block"
+      - "dense link v2 B-tree leaf checksum field outside block"
       - "dense link huge-object index node size overflow"
       - "dense link creation-order v2 B-tree node size overflow"
       - "dense link v2 B-tree leaf size overflow"
@@ -136,6 +151,14 @@ routes:
     scope: local_decode
     evidence: curated
     matches:
+      - "extensible-array data-block page outside file"
+      - "extensible-array data-block prefix outside file"
+      - "extensible-array index block outside file"
+      - "fixed array data block outside file"
+      - "fixed array data block page outside file"
+      - "fixed array data block prefix outside file"
+      - "v2 B-tree chunk internal node outside file"
+      - "v2 B-tree chunk leaf outside file"
       - "extensible array index block body outside file"
       - "extensible-array secondary block outside file"
       - "fixed array paged data block outside file"
@@ -191,6 +214,9 @@ routes:
     scope: local_decode
     evidence: curated
     matches:
+      - "SOHM list outside file"
+      - "SOHM v2 B-tree internal node outside file"
+      - "SOHM v2 B-tree leaf outside file"
       - "shared-message object header outside file"
       - "SOHM fractal heap header outside file"
       - "SOHM v2 B-tree header outside file"

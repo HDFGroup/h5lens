@@ -101,7 +101,7 @@ fun h5policy_check_contiguous_extent = (int ios, H5PolicyProfile profile,
     ctx.contiguous_stored_size_offset =
         (payload_off + (2UL + (global_sizeof_offsets as uint<64>))#B)/#B;
 
-    if (!h5policy_msg_addr_is_undef(data_addr_raw))
+    if (!is_undef_bytes(data_addr_raw))
         {
             ctx.has_contiguous_layout = 1UB;
             ctx.contiguous_layout_size = data_size;
@@ -714,7 +714,7 @@ fun h5policy_validate_layout_payload = (int ios,
                                                           global_sizeof_offsets as uint<64>);
                     /* An undefined address means unallocated storage, which
                        libhdf5 skips (H5Dcontig.c:399). */
-                    if (!h5policy_msg_addr_is_undef(v12_addr_raw))
+                    if (!is_undef_bytes(v12_addr_raw))
                         {
                             ctx.contiguous_layout_addr =
                                 hdf5_addr_to_file_u64(bytes_to_u64_le(v12_addr_raw));

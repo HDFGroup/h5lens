@@ -106,3 +106,42 @@ var H5_FORMAT_FSSE_SIGNATURE = [0x46UB, 0x53UB, 0x53UB, 0x45UB]; /* FSSE */
 
 /* Metadata cache image block signature.  */
 var H5_FORMAT_MDCI_SIGNATURE = [0x4dUB, 0x44UB, 0x43UB, 0x49UB]; /* MDCI */
+
+/* Object-header message type IDs (H5O_*_ID, src/H5Opkg.h; format spec IV.A.2).
+   Shared by the declarative mappings in ohdr_msgs.pk and the independent
+   validators in h5policy.  0x0019 (unknown) is a placeholder, not a type.  */
+var H5O_NULL_ID = 0x00UL;
+var H5O_SDSPACE_ID = 0x01UL;
+var H5O_LINFO_ID = 0x02UL;
+var H5O_DTYPE_ID = 0x03UL;
+var H5O_FILL_ID = 0x04UL;                         /* fill value (old) */
+var H5O_FILL_NEW_ID = 0x05UL;
+var H5O_LINK_ID = 0x06UL;
+var H5O_EFL_ID = 0x07UL;
+var H5O_LAYOUT_ID = 0x08UL;
+var H5O_BOGUS_VALID_ID = 0x09UL;
+var H5O_GINFO_ID = 0x0aUL;
+var H5O_PLINE_ID = 0x0bUL;
+var H5O_ATTR_ID = 0x0cUL;
+var H5O_NAME_ID = 0x0dUL;
+var H5O_MTIME_ID = 0x0eUL;                        /* modification time (old) */
+var H5O_SHMESG_ID = 0x0fUL;
+var H5O_CONT_ID = 0x10UL;
+var H5O_STAB_ID = 0x11UL;
+var H5O_MTIME_NEW_ID = 0x12UL;
+var H5O_BTREEK_ID = 0x13UL;
+var H5O_DRVINFO_ID = 0x14UL;
+var H5O_AINFO_ID = 0x15UL;
+var H5O_REFCOUNT_ID = 0x16UL;
+var H5O_FSINFO_ID = 0x17UL;
+var H5O_MDCI_MSG_ID = 0x18UL;
+
+/* Object-header message flag bit: the body is an H5O_shared_t wrapper rather
+   than the message itself.  */
+var H5O_MSG_FLAG_SHARED = 0x02UB;
+
+/* H5O_shared_t storage types (the second byte of a version 3 wrapper).  */
+var H5O_SHARE_TYPE_UNSHARED = 0UB;
+var H5O_SHARE_TYPE_SOHM = 1UB;
+var H5O_SHARE_TYPE_COMMITTED = 2UB;
+var H5O_SHARE_TYPE_HERE = 3UB;

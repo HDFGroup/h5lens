@@ -105,7 +105,7 @@ fun h5policy_validate_sohm_v2_records = (
                                 h5policy_emit_error("H5_CORRUPT_SOHM_MESSAGE_TYPES",
                                                     "corrupt", r#B + 6#B, object,
                                                     "SOHM object-header record is outside its index type mask");
-                            if (h5policy_msg_addr_is_undef(oh_raw))
+                            if (is_undef_bytes(oh_raw))
                                 h5policy_emit_error("H5_CORRUPT_SOHM_OBJECT_HEADER_ADDRESS",
                                                     "corrupt", r#B + 9#B, object,
                                                     "SOHM record has an undefined object-header address");
@@ -121,7 +121,7 @@ fun h5policy_validate_sohm_v2_records = (
                     var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(addr_raw));
                     var disk_size = h5policy_msg_u64_at(
                         ios, profile, r#B + o#B, el);
-                    if (h5policy_msg_addr_is_undef(addr_raw) || disk_size == 0UL)
+                    if (is_undef_bytes(addr_raw) || disk_size == 0UL)
                         h5policy_emit_error("H5_CORRUPT_SOHM_HUGE_OBJECT", "corrupt",
                                             r#B, object,
                                             "SOHM huge-object record has an undefined address or zero size");
@@ -339,7 +339,7 @@ fun h5policy_walk_sohm_v2_btree = (
                                 "SOHM B-tree total record count differs from the SMTB count");
             return ctx;
         }
-    if (h5policy_msg_addr_is_undef(root_raw))
+    if (is_undef_bytes(root_raw))
         {
             if (root_nrec != 0UL || total_nrec != 0UL)
                 h5policy_emit_error("H5_CORRUPT_V2_BTREE_ROOT_COUNT", "corrupt",
@@ -527,7 +527,7 @@ fun h5policy_validate_sohm_heap_envelope = (
         }
     var huge_raw = h5policy_msg_bytes(ios, profile,
                                       heap_addr#B + (14UL + el)#B, o);
-    if (!h5policy_msg_addr_is_undef(huge_raw))
+    if (!is_undef_bytes(huge_raw))
         {
             var direct_need = filter_len != 0UL ? o + 2UL*el + 4UL : o + el;
             var direct = id_len > 0UL && id_len - 1UL >= direct_need;
@@ -652,7 +652,7 @@ fun h5policy_validate_sohm_payload = (
         }
     var stride = 14UL + (2UL * o);
     var table_size = 8UL + (nindexes * stride);
-    if (h5policy_msg_addr_is_undef(table_raw))
+    if (is_undef_bytes(table_raw))
         {
             h5policy_emit_error("H5_CORRUPT_SOHM_STORAGE_ADDRESS", "corrupt",
                                 payload_off + 1#B, object,
@@ -729,21 +729,21 @@ fun h5policy_validate_sohm_payload = (
             h5policy_sohm_heap_addrs += [heap_addr];
             h5policy_sohm_num_messages += [nmessages];
             if (nmessages != 0UL
-                && (h5policy_msg_addr_is_undef(index_raw)
-                    || h5policy_msg_addr_is_undef(heap_raw)))
+                && (is_undef_bytes(index_raw)
+                    || is_undef_bytes(heap_raw)))
                 h5policy_emit_error("H5_CORRUPT_SOHM_STORAGE_ADDRESS", "corrupt",
                                     p#B + 14#B, object,
                                     "nonempty SOHM index has undefined index or heap storage");
-            if (!h5policy_msg_addr_is_undef(heap_raw))
+            if (!is_undef_bytes(heap_raw))
                 ctx = h5policy_validate_sohm_heap_envelope(
                     ios, profile, ctx, heap_addr, p#B, object);
             if (ctx.metadata_count_exceeded != 0UB)
                 return ctx;
-            if (it == 0UL && !h5policy_msg_addr_is_undef(index_raw))
+            if (it == 0UL && !is_undef_bytes(index_raw))
                 ctx = h5policy_validate_sohm_list(
                     ios, profile, ctx, index_addr, nmessages, list_max, types,
                     p#B, object);
-            else if (it == 1UL && !h5policy_msg_addr_is_undef(index_raw))
+            else if (it == 1UL && !is_undef_bytes(index_raw))
                 ctx = h5policy_walk_sohm_v2_btree(
                     ios, profile, ctx, index_addr, 7UL, types, 0UL,
                     0UL, 0UL, 0UL, 0UL, nmessages, 1UB, p#B, object);

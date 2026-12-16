@@ -1398,22 +1398,6 @@ fun h5policy_message_size_matches = (uint<64> msg_size,
     return msg_size == payload_size;
 }
 
-/* HDF5 undefined addresses are all-ones at the file's configured offset width.
-   Many optional metadata references use this sentinel, so callers pass the raw
-   bytes rather than a widened integer to preserve width-specific semantics.  */
-fun h5policy_msg_addr_is_undef = (byte[] raw) int:
-{
-    var n = 0UL;
-
-    while (n < raw'length)
-        {
-            if (raw[n] != 0xffUB) return 0;
-            n = n + 1UL;
-        }
-
-    return 1;
-}
-
 /* Decode bounded, NUL-terminated names out of metadata payloads.  The caller
    supplies a validated byte window; this routine never scans beyond it.  */
 fun h5policy_string_from_payload = (int ios, H5PolicyProfile profile,
