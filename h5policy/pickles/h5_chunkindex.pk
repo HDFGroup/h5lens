@@ -360,7 +360,7 @@ fun h5policy_walk_chunk_btree = (int ios, H5PolicyProfile profile, H5WalkContext
                        after the size this key already reports.  */
                     var chunk_mask = h5policy_msg_u64_at(ios, profile,
                                                          key_off#B + 4#B, 4UL);
-                    if (!h5policy_msg_addr_is_undef(child_raw))
+                    if (!is_undef_bytes(child_raw))
                         {
                             h5policy_chunk_record_mask_seen(
                                 chunk_mask, chunk_size, key_off#B + 4#B);
@@ -412,7 +412,7 @@ fun h5policy_walk_chunk_btree = (int ios, H5PolicyProfile profile, H5WalkContext
                                                (key_off + key_size)#B, o);
             var child_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(child_raw));
 
-            if (!h5policy_msg_addr_is_undef(child_raw))
+            if (!is_undef_bytes(child_raw))
                 {
                     if (child_addr >= file_size)
                         h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE",
@@ -485,7 +485,7 @@ fun h5policy_validate_v2_chunk_records = (int ios, H5PolicyProfile profile,
             var rec_addr = records_addr + (i * record_size);
             var chunk_raw = h5policy_msg_bytes(ios, profile, rec_addr#B, o);
             var chunk_addr = hdf5_addr_to_file_u64(bytes_to_u64_le(chunk_raw));
-            if (!h5policy_msg_addr_is_undef(chunk_raw))
+            if (!is_undef_bytes(chunk_raw))
                 {
                     var stored_size = chunk_byte_size;
                     if (record_type == 11UL)
@@ -627,7 +627,7 @@ fun h5policy_walk_v2_btree_chunks = (int ios, H5PolicyProfile profile,
     if (metadata_over)
         return ctx;
 
-    if (h5policy_msg_addr_is_undef(root_raw))
+    if (is_undef_bytes(root_raw))
         {
             if (num_root != 0UL || total_nrec != 0UL)
                 h5policy_emit_error("H5_CORRUPT_V2_BTREE_ROOT_COUNT", "corrupt",
@@ -783,7 +783,7 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
         "chunk count exceeds the selected profile limit");
     ctx = h5policy_account_metadata(ctx, profile, hdr_size, hdr_addr#B, object);
 
-    if (h5policy_msg_addr_is_undef(dblk_raw))
+    if (is_undef_bytes(dblk_raw))
         return ctx;
     if (dblk_addr >= file_size)
         {
@@ -840,7 +840,7 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
                     var elem_off = dblk_addr + db_prefix + (i * raw_elmt_size);
                     var caddr_raw = h5policy_msg_bytes(ios, profile, elem_off#B, o);
                     var caddr = hdf5_addr_to_file_u64(bytes_to_u64_le(caddr_raw));
-                    if (!h5policy_msg_addr_is_undef(caddr_raw))
+                    if (!is_undef_bytes(caddr_raw))
                         {
                             if (caddr >= file_size)
                                 h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE", "corrupt", elem_off#B, object,
@@ -984,7 +984,7 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
                             var elem_off = page_start + (j * raw_elmt_size);
                             var caddr_raw = h5policy_msg_bytes(ios, profile, elem_off#B, o);
                             var caddr = hdf5_addr_to_file_u64(bytes_to_u64_le(caddr_raw));
-                            if (!h5policy_msg_addr_is_undef(caddr_raw))
+                            if (!is_undef_bytes(caddr_raw))
                                 {
                                     if (caddr >= file_size)
                                         h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE", "corrupt",
@@ -1081,7 +1081,7 @@ fun h5policy_validate_ea_elements = (int ios, H5PolicyProfile profile,
             var current = elem_addr + (i * cfg.raw_elmt_size);
             var raw = h5policy_msg_bytes(ios, profile, current#B, o);
             var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(raw));
-            if (!h5policy_msg_addr_is_undef(raw))
+            if (!is_undef_bytes(raw))
                 {
                     var stored_size = cfg.chunk_byte_size;
                     if (cfg.client_id == 1UL)
@@ -1377,7 +1377,7 @@ fun h5policy_walk_ea_sblock = (int ios, H5PolicyProfile profile,
             var ptr_addr = address_base + (i * o);
             var raw = h5policy_msg_bytes(ios, profile, ptr_addr#B, o);
             var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(raw));
-            if (!h5policy_msg_addr_is_undef(raw))
+            if (!is_undef_bytes(raw))
                 {
                     if (addr >= file_size)
                         h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE",
@@ -1539,7 +1539,7 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
     if (metadata_over)
         return ctx;
 
-    if (h5policy_msg_addr_is_undef(idx_raw))
+    if (is_undef_bytes(idx_raw))
         {
             if (nelmts != 0UL)
                 h5policy_emit_error("H5_CORRUPT_EXTENSIBLE_ARRAY_INDEX_ADDRESS",
@@ -1657,7 +1657,7 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
                     var ptr_addr = direct_base + (dblock_index * o);
                     var raw = h5policy_msg_bytes(ios, profile, ptr_addr#B, o);
                     var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(raw));
-                    if (!h5policy_msg_addr_is_undef(raw))
+                    if (!is_undef_bytes(raw))
                         {
                             if (addr >= file_size)
                                 h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE",
@@ -1696,7 +1696,7 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
             var ptr_addr = secondary_base + (s * o);
             var raw = h5policy_msg_bytes(ios, profile, ptr_addr#B, o);
             var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(raw));
-            if (!h5policy_msg_addr_is_undef(raw))
+            if (!is_undef_bytes(raw))
                 {
                     if (addr >= file_size)
                         h5policy_emit_error("H5_CORRUPT_OFFSET_OUT_OF_FILE",

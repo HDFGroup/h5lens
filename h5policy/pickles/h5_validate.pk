@@ -25,22 +25,6 @@
 var h5policy_super_found = 0;
 var h5policy_super_off = 0UL#B;
 
-/* Generic all-ones sentinel test for optional superblock addresses.  Message
-   code has a width-aware twin in h5_walk.pk; this helper is used before the
-   reachable metadata walk has fully started.  */
-fun h5policy_addr_is_undef = (byte[] raw) int:
-{
-    var n = 0UL;
-
-    while (n < raw'length)
-        {
-            if (raw[n] != 0xffUB) return 0;
-            n = n + 1UL;
-        }
-
-    return 1;
-}
-
 /* Restrict offset and length sizes to widths the shared pickle definitions can
    safely interpret throughout the policy code.  */
 fun h5policy_width_supported = (uint<8> width) int:
@@ -216,7 +200,7 @@ fun h5policy_validate_optional_addr = (byte[] raw, uint<64> file_size,
                                        off64 loc, string object,
                                        string message) void:
 {
-    if (!h5policy_addr_is_undef(raw))
+    if (!is_undef_bytes(raw))
         {
             var addr = hdf5_addr_to_file_u64(bytes_to_u64_le(raw));
             var ok = h5policy_addr_in_file(addr, file_size,
@@ -392,7 +376,7 @@ fun h5policy_super_ext_addr = (superblock sb) uint<64>:
 {
     if (sb.super_vers < 2UB)
         return 0xffffffffffffffffUL;   /* v0/v1 use a driver-info block, not an ohdr */
-    if (h5policy_addr_is_undef(sb.super.v2_v3.ext_addr_raw))
+    if (is_undef_bytes(sb.super.v2_v3.ext_addr_raw))
         return 0xffffffffffffffffUL;
     return hdf5_addr_to_file_u64(bytes_to_u64_le(sb.super.v2_v3.ext_addr_raw));
 }
@@ -550,7 +534,7 @@ fun h5policy_validate_superblock = (int ios, superblock sb,
                rather than stopping at the pointer.  Only reached when the address
                is defined and in the file -- a wild address is already a finding,
                and reading a block at it would be decoding on top of a rejection.  */
-            if (!h5policy_addr_is_undef(sb.super.v0_v1.drv_info_addr_raw))
+            if (!is_undef_bytes(sb.super.v0_v1.drv_info_addr_raw))
                 {
                     var drv_addr = hdf5_addr_to_file_u64(
                         bytes_to_u64_le(sb.super.v0_v1.drv_info_addr_raw));
@@ -1582,11 +1566,6 @@ fun h5policy_walk_reachable_metadata = (int ios,
    2^32-16 therefore looks like a harmless overrun here while a 32-bit reader
    computes zero from it and hangs.  h5policy_gcol_advance models both.  */
 
-fun h5policy_align8 = (uint<64> n) uint<64>:
-{
-    return ((n + 7UL) / 8UL) * 8UL;
-}
-
 /* H5HG_ALIGN(X) evaluated in a size_t as wide as `mask`, so the wraparound is
    the target's and not this validator's.  `mask` truncates the decoded length
    the way the assignment to the size_t field `H5HG_obj_t.size` does
@@ -1618,8 +1597,8 @@ fun h5policy_check_gcol = (int ios, H5PolicyProfile profile,
                            uint<64> g, uint<64> file_size) void:
 {
     var len_size = global_sizeof_lengths as uint<64>;
-    var hdr_size = h5policy_align8(8UL + len_size);   /* magic+version+resv+size */
-    var objhdr = h5policy_align8(8UL + len_size);     /* id+refs+resv+size */
+    var hdr_size = align8(8UL + len_size);   /* magic+version+resv+size */
+    var objhdr = align8(8UL + len_size);     /* id+refs+resv+size */
 
     if (g + hdr_size > file_size)
         return;
@@ -1629,7 +1608,7 @@ fun h5policy_check_gcol = (int ios, H5PolicyProfile profile,
     h5policy_mark_reached(g, "GCOL");
 
     var csize = h5policy_read_u64_le_at(ios, profile, (g + 8UL)#B, len_size);
-    if (csize < hdr_size || csize != h5policy_align8(csize))
+    if (csize < hdr_size || csize != align8(csize))
         return;                                       /* size absent or misaligned */
     if (csize > file_size - g)
         return;                                       /* collection overruns the file */

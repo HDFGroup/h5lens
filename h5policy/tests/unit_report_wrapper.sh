@@ -6,7 +6,7 @@ set -uo pipefail
 
 tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 tool="$tests_dir/../tools/h5policy"
-case_dir=$(mktemp -d "${TMPDIR:-/tmp}/h5policy-timeout-test.XXXXXX")
+case_dir=$(mktemp -d "${TMPDIR:-/tmp}/h5policy-timeout-test.XXXXXX") || exit 1
 fake_timeout="$case_dir/timeout"
 input_file="$case_dir/"$'input%-caf\xc3\xa9-\x89.h5'
 
@@ -33,7 +33,7 @@ if [[ $tool_status -ne 5 ]]; then
     exit 1
 fi
 
-REPORT_JSON=$report CASE_DIR=$case_dir python3 - <<'PY'
+REPORT_JSON=$report CASE_DIR=$case_dir python3 - <<'PY' || exit 1
 import json
 import os
 import sys
