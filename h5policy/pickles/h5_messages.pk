@@ -438,7 +438,7 @@ fun h5policy_validate_attr_heap_ids = (int ios,
                        null; an undefined address is the same intent written the
                        other way.  Neither is a defect.  */
                     if (h5policy_msg_u64_at(ios, profile, id_off, o) == 0UL
-                        || h5policy_msg_addr_is_undef(addr_raw))
+                        || is_undef_bytes(addr_raw))
                         {
                             s = s + 1UL;
                             continue;
@@ -1520,7 +1520,7 @@ fun h5policy_walk_fspace_manager = (
     ctx = h5policy_account_metadata(ctx, profile, hdr_size, hdr_addr#B, object);
     if (metadata_over)
         return ctx;
-    if (h5policy_msg_addr_is_undef(sect_raw))
+    if (is_undef_bytes(sect_raw))
         {
             if (serial_sect != 0UL)
                 h5policy_emit_error("H5_CORRUPT_FSM_SECTION_COUNT", "corrupt",
@@ -1666,7 +1666,7 @@ fun h5policy_validate_fsinfo_payload = (int ios,
                 return ctx;
             var raw = h5policy_msg_bytes(
                 ios, profile, payload_off + (addr_base + k*o)#B, o);
-            if (!h5policy_msg_addr_is_undef(raw))
+            if (!is_undef_bytes(raw))
                 ctx = h5policy_walk_fspace_manager(
                     ios, profile, ctx,
                     hdf5_addr_to_file_u64(bytes_to_u64_le(raw)),
@@ -1730,7 +1730,7 @@ fun h5policy_validate_mdci_payload = (int ios,
        bodies.  This mirrors H5Cimage.c's cursor arithmetic closely enough to
        reject entry-length and dependency-list overruns before libhdf5 copies
        attacker-controlled entry images. */
-    if (!h5policy_msg_addr_is_undef(addr_raw))
+    if (!is_undef_bytes(addr_raw))
         {
             /* A defined image shadows the on-disk metadata: mark the traversal
                boundary so the walk skips exactly the shadowed ranges instead
@@ -1761,7 +1761,7 @@ fun h5policy_validate_mdci_payload = (int ios,
                     return;
                 }
             if (h5policy_msg_bytes(ios, profile, image_addr#B, 4UL)
-                != ['M','D','C','I'])
+                != H5_FORMAT_MDCI_SIGNATURE)
                 {
                     h5policy_emit_error("H5_CORRUPT_BAD_SIGNATURE", "corrupt",
                                         image_addr#B, object,
@@ -1956,7 +1956,7 @@ fun h5policy_validate_mdci_payload = (int ios,
                         }
                     var entry_addr_raw = h5policy_msg_bytes(ios, profile,
                                                             eoff + 14#B, o);
-                    if (h5policy_msg_addr_is_undef(entry_addr_raw))
+                    if (is_undef_bytes(entry_addr_raw))
                         {
                             h5policy_emit_error("H5_CORRUPT_MDCI_ENTRY_ADDRESS",
                                                 "corrupt", eoff + 14#B, object,

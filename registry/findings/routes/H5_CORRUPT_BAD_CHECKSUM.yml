@@ -7,46 +7,25 @@ finding: H5_CORRUPT_BAD_CHECKSUM
 routes:
   # The loader orders matches LONGEST FIRST -- substring matching, first hit wins.
   #
-  # Two different checks share this code, and they are NOT the same scope:
-  #   "<x> checksum mismatch"            stored field vs the hash of the same
-  #                                      record's bytes -> record_local
-  #                                      ("cross-field rules belong in
-  #                                      record-local validation", doc S11.3)
-  #   "<x> checksum field outside block" the block is too small to contain its
-  #                                      trailing checksum: an extent check
-  #                                      -> local_decode
-  # The continuation chunk is the exception: its envelope belongs to the
-  # object-header closure, so it keeps reference_graph.
+  # A checksum mismatch compares a stored field with the hash of the record's
+  # bytes and is normally record_local. Cache-image mismatches are local_decode;
+  # continuation chunk mismatches are reference_graph because the envelope
+  # belongs to the object-header closure.
   #
-  # Most messages are composed as `what + " checksum ..."` inside the two
-  # trailing-checksum helpers (h5_btree2.pk, h5_dense_links.pk), so they are
-  # enumerated from each caller's `what` argument -- and from the shared
-  # engine's per-client leaf_what/internal_what spec fields -- not from
-  # literals at the emit site.
+  # "Checksum field outside block" is a local_decode extent check. Dense
+  # trailing-checksum callers report it under H5_CORRUPT_LENGTH_OVERFLOW; only
+  # callers that still emit H5_CORRUPT_BAD_CHECKSUM keep extent routes here.
+  # The fractal heap header message is shared: dense emits LENGTH_OVERFLOW,
+  # while the non-dense helper also emits it under BAD_CHECKSUM.
+  #
+  # Composed checksum messages are listed by the wrappers' `what` arguments
+  # and the shared engine's per-client leaf_what/internal_what spec fields.
   - record: heap_structures
     invariant: heap.checksum_valid
     scope: local_decode
     evidence: curated
     matches:
-      - "dense attribute v2 B-tree internal node checksum field outside block"
-      - "dense attribute creation-order v2 B-tree header checksum field outside block"
-      - "dense attribute creation-order v2 B-tree node checksum field outside block"
-      - "dense attribute v2 B-tree header checksum field outside block"
-      - "dense attribute v2 B-tree leaf checksum field outside block"
-      - "fractal heap indirect block checksum field outside block"
       - "fractal heap header checksum field outside block"
-  - record: dense_index
-    invariant: dense.checksum_valid
-    scope: local_decode
-    evidence: curated
-    matches:
-      - "dense link huge-object index node checksum field outside block"
-      - "dense link huge-object index header checksum field outside block"
-      - "dense link creation-order v2 B-tree header checksum field outside block"
-      - "dense link creation-order v2 B-tree node checksum field outside block"
-      - "dense link v2 B-tree internal node checksum field outside block"
-      - "dense link v2 B-tree header checksum field outside block"
-      - "dense link v2 B-tree leaf checksum field outside block"
   - record: chunk_index
     invariant: chunk.checksum_valid
     scope: local_decode

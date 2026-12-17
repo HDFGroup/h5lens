@@ -345,7 +345,7 @@ fun h5policy_walk_frhp_fspace_manager = (
     ctx = h5policy_account_metadata(ctx, profile, hdr_size, hdr_addr#B, object);
     if (metadata_over)
         return ctx;
-    if (h5policy_msg_addr_is_undef(sect_raw))
+    if (is_undef_bytes(sect_raw))
         {
             if (serial != 0UL)
                 h5policy_emit_error("H5_CORRUPT_FSM_SECTION_COUNT", "corrupt",
@@ -386,7 +386,7 @@ fun h5policy_walk_frhp_fspace_from_header = (
         return ctx;
     var fsm_raw = h5policy_msg_bytes(
         ios, profile, heap_addr#B + (14UL + 2UL*el + o)#B, o);
-    if (h5policy_msg_addr_is_undef(fsm_raw))
+    if (is_undef_bytes(fsm_raw))
         return ctx;
     var managed_space = h5policy_msg_u64_at(
         ios, profile, heap_addr#B + (14UL + 2UL*el + 2UL*o)#B, el);
