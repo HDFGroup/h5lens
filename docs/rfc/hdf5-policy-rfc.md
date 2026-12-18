@@ -11,8 +11,8 @@ instruct the library — during an ordinary read — to **open other files**,
 **reach arbitrary filesystem paths**, or **load and run external code**. These
 are intentional, long-standing features: external datasets and external raw
 storage, virtual datasets (VDS), external links, references to objects in other
-files, the multi/family virtual file drivers, and dynamically loaded filter /
-VOL / VFD plugins.
+files, member files that a multi-driver file names in its superblock, and
+dynamically loaded filter / VOL / VFD plugins.
 
 Today the library treats **validity and authorization as the same thing.** If a
 file is well-formed, it is automatically authorized to trigger these actions.
@@ -158,9 +158,10 @@ must satisfy:
 2. **File-reference family — per-action granularity + path confinement.**
    Controls must gate each file-reference action distinctly — external datasets,
    external raw storage, virtual datasets, external links, references to objects
-   in other files, and the multi/family VFD — and, for these, confine *where* a
-   reference may resolve (an allowed prefix; denying `/proc`, `/sys`, `/dev`),
-   with care for absolute paths, `..` escapes, and symlinks.
+   in other files, and member files named by a multi-driver file — and, for
+   these, confine *where* a reference may resolve (an allowed prefix; denying
+   `/proc`, `/sys`, `/dev`), with care for absolute paths, `..` escapes, and
+   symlinks.
 3. **Code-execution family — allow/deny of dynamic plugin loading.**
    Dynamically loaded filter / VOL / VFD plugins are the code-execution family:
    the risk is running untrusted *code*. The control must be a per-file
@@ -230,12 +231,19 @@ considerations):
 - **Validation and parser hardening.** Detecting malformed or corrupt metadata
   is a separate concern; this RFC governs authorization of *valid* files and
   does not change how invalid files are rejected.
-- **Application-selected remote drivers** — the read-only `ros3`
-  (`H5Pset_fapl_ros3`, Amazon S3 and S3-compatible stores) and `hdfs`
-  (`H5Pset_fapl_hdfs`) VFDs. These are selected by the application through the
-  FAPL, not induced by the file, so they are not a file-driven trust-boundary
-  crossing. (The multi / family driver *is* in scope, because its member layout
-  travels with the file.)
+- **Application-selected drivers** — the read-only `ros3` (`H5Pset_fapl_ros3`,
+  Amazon S3 and S3-compatible stores) and `hdfs` (`H5Pset_fapl_hdfs`) VFDs, and
+  the multi-file `family`, `splitter`, `onion`, `subfiling`, and `multi` VFDs
+  (with `split`, which uses `multi`). These are built into the library and
+  selected by the application through the FAPL or the environment, and they name
+  the files they use from the application's own input — its file name, its FAPL,
+  or an environment variable — so using them runs no third-party code and
+  crosses no trust boundary the file controls. A VOL connector or VFD loaded as
+  a plugin is also selected by the application or its environment, but it is in
+  scope because it is third-party code that handles the file's bytes (Section
+  2.2). One action of the `multi` driver is in scope: opening a member file
+  under a name template stored in the file's superblock, which the file chooses
+  (Section 2.2).
 - **Resource-exhaustion and decompression-bomb defenses.** A valid file can be
   crafted to exhaust memory, CPU, or time on read — for example a metadata count
   that drives a huge allocation, or a small compressed chunk that inflates to
@@ -255,12 +263,12 @@ considerations):
 The inventory sorts the actions into two families. A **file-reference action**
 is one where the file names another file or path and the library opens it:
 external storage, a VDS source, an external-link target, an external reference's
-target, or a multi/family member file. A **code-execution action** is one where
-the library runs code that is not part of it: a non-core filter, which the file
-names, or a VOL connector or VFD loaded as a plugin, which the application or
-its environment selects and which then handles the file's bytes. The two
-families need different controls, as the table's Control column and the notes
-below it show.
+target, or a member file a multi-driver file names. A **code-execution action**
+is one where the library runs code that is not part of it: a non-core filter,
+which the file names, or a VOL connector or VFD loaded as a plugin, which the
+application or its environment selects and which then handles the file's bytes.
+The two families need different controls, as the table's Control column and the
+notes below it show.
 
 | Action | Family | Control | Current default | Proposed default (nothing declared) |
 |---|---|---|---|---|
@@ -268,7 +276,7 @@ below it show.
 | Virtual dataset (VDS) source open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | External link traversal | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | External reference dereference (an object, region, or attribute reference that names another file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| Multi / family VFD member open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
+| Multi-driver member opened under a name stored in the file | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
 | Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
 | Use of a VFD loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
@@ -375,11 +383,11 @@ per-file decision that survives concurrent files of differing trust in one
 process — so this RFC adopts it rather than reinventing it. Second, the interface
 **does not house the policy inside the plugin module.** The policy spans actions
 well beyond plugin loading — external storage, virtual datasets, external links,
-the multi/family VFD — so this RFC proposes a **dedicated, library-wide policy
-interface** that owns the policy value, with each subsystem (the plugin loader
-included) merely *consuming* the part that bears on it. Section 3.6 weighs this
-choice against the alternative of extending H5PL, and recommends the dedicated
-interface.
+multi-driver member files — so this RFC proposes a **dedicated, library-wide
+policy interface** that owns the policy value, with each subsystem (the plugin
+loader included) merely *consuming* the part that bears on it. Section 3.6
+weighs this choice against the alternative of extending H5PL, and recommends the
+dedicated interface.
 
 ### 3.2 Declaration and scope
 
@@ -527,8 +535,8 @@ policy value, which an application can also set directly. That value carries
 exactly the controls this RFC governs, and nothing else:
 
 - a per-action **allow/deny** for each inventoried action — external storage,
-  virtual datasets, external links, external references, the multi/family VFD,
-  dynamic filter plugins, VOL connector plugins, and VFD plugins; and
+  virtual datasets, external links, external references, multi-driver member
+  files, dynamic filter plugins, VOL connector plugins, and VFD plugins; and
 - an **allowed prefix** for the file-reference actions — the one
   path-confinement setting the application controls. The rest of path
   confinement (the built-in deny list for paths such as `/proc`,
@@ -547,7 +555,7 @@ typedef struct {
     uint8_t     allow_vds;
     uint8_t     allow_external_links;
     uint8_t     allow_external_references;
-    uint8_t     allow_multi_family_vfd;
+    uint8_t     allow_multi_members;
     uint8_t     allow_dynamic_filters;
     uint8_t     allow_vol_plugins;
     uint8_t     allow_vfd_plugins;
@@ -661,10 +669,10 @@ consults the policy in force before proceeding:
 | Virtual dataset (VDS) | source-dataset open | a source file would be opened to satisfy a read or a write |
 | External link | link traversal | the link would be followed to open its target |
 | External reference | reference dereference: the library's reopen of the referenced file, reached from `H5Ropen_object`, `H5Ropen_region`, `H5Ropen_attr`, `H5Rget_obj_type3`, and `H5Rget_obj_name` | a file named in a reference read from the file would be opened |
-| Multi/family VFD | driver selection at open; member open | the open would use the multi or family driver; a member file named in the file would be opened |
+| Multi-driver member | the multi driver's member open while it decodes the superblock | a member file would be opened under a name stored in the file |
 | Dynamic filter plugin | filter pipeline / plugin loader | a non-core filter (dynamically loaded, cached, or application-registered) would be loaded or invoked |
-| VOL connector plugin | connector selection at open | the open would use a VOL connector that was loaded as a plugin |
-| VFD plugin | driver selection at open | the open would use a VFD that was loaded as a plugin |
+| VOL connector plugin | connector selection at open | the open would use a VOL connector that was loaded as a plugin, by this open or earlier |
+| VFD plugin | driver selection at open | the open would use a VFD that was loaded as a plugin, by this open or earlier |
 
 **The gate fires at the crossing, not on inspection.** Enforcement triggers when
 the library would *perform* the action — open the external file, follow the link,
@@ -817,7 +825,7 @@ another HDF5 file — an external link's target, a VDS source, or the target of 
 external reference — the parent file's policy must flow into that child open, so
 trust cannot be escaped in one hop. The parent's policy is placed in the FAPL
 used for the child open before that open begins, so it governs the child's own
-early opens as well (Section 4.1). Multi/family member files are not child files
+early opens as well (Section 4.1). Multi-driver member files are not child files
 in this sense: they are parts of the same file, opened during its open under its
 own resolved policy. Where the application has also set an external-link access
 FAPL, the parent's policy still governs the linked file. If the elink FAPL has a
@@ -865,9 +873,10 @@ reference may name another file, but which file is stored in the data, not the
 metadata, so the query reports only that the object holds references; an
 application that wants to know where they point reads them and asks each one
 with `H5Rget_file_name`, which opens nothing. The lightweight check reports
-`UNDETERMINED` for such an object. For the file: is it a multi/family container,
-and does a pipeline use a non-core filter? Every answer is drawn from metadata
-alone — no external file is opened and no plugin is loaded.
+`UNDETERMINED` for such an object. For the file: does it use the multi driver,
+and which member names does its superblock store; and does a pipeline use a
+non-core filter? Every answer is drawn from metadata alone — no external file is
+opened and no plugin is loaded.
 
 **It is inspection, so it works under any policy.** Because detection reads only
 metadata — the same inspection §3.4 leaves ungated — it succeeds even under
@@ -926,10 +935,11 @@ value set on a FAPL, snapshotted at open, consulted when a filter would load. It
 strength is reuse — it builds on the module that already owns plugin loading, the
 mechanism is already worked out, and the change is additive. Its weakness is scope: the
 policy also governs external storage, VDS, external links, external references,
-and the multi/family VFD — actions with no connection to plugin loading — so
-housing a library-wide policy in the plugin module is a poor fit. The functions
-would carry an `H5PL` prefix while governing things that are not plugins, and
-the plugin module would hold a policy of which it uses only one part.
+and multi-driver member files — actions with no connection to plugin loading —
+so housing a library-wide policy in the plugin module is a poor fit. The
+functions would carry an `H5PL` prefix while governing things that are not
+plugins, and the plugin module would hold a policy of which it uses only one
+part.
 
 **Option B — a dedicated, library-wide policy interface (recommended).** Give the
 policy its own interface: the property lives on the file access property list
@@ -937,16 +947,16 @@ policy its own interface: the property lives on the file access property list
 detectability queries live on the object and file layers (`H5Oget_crossings`,
 `H5Fget_crossing_status`, and the rest). This interface **owns** the policy value;
 each subsystem **consumes** the part that bears on it — the external-storage,
-VDS, external-link, external-reference, and multi/family sites consume the
-file-reference controls, and the plugin layer (H5PL) consumes the three plugin
-controls at its own chokepoints. The result is honest naming, the right
+VDS, external-link, external-reference, and multi-driver member sites consume
+the file-reference controls, and the plugin layer (H5PL) consumes the three
+plugin controls at its own chokepoints. The result is honest naming, the right
 architectural home for a whole-file concern, a plugin module left focused on
 plugins, and all eight actions covered uniformly. The cost is a new public
 surface to design and maintain.
 
 **This RFC recommends Option B.** The deciding reason is scope: the policy is a
 property of *the whole open file*, spanning actions across several subsystems —
-storage, VDS, external links, references, the multi/family VFD, and plugins —
+storage, VDS, external links, references, multi-driver members, and plugins —
 not a plugin-loading setting. Housing it in the plugin module would make the
 naming misleading and leave the plugin layer holding controls it never uses. The
 prior H5PL proposal reaches the same doubt in its own open questions, asking
@@ -1027,8 +1037,7 @@ shared state, then the superblock read — they are:
   the connector was loaded as a plugin and the policy denies VOL connector
   plugins; and
 - the **VFD** — before `H5FD_open`, the open fails if the driver was loaded as a
-  plugin and the policy denies VFD plugins, or if it is the multi or family
-  driver and the policy denies that driver.
+  plugin and the policy denies VFD plugins.
 
 These gates decide whether this file may *use* a connector or driver, not
 whether it is loaded. A VOL connector or VFD plugin is loaded earlier, before
@@ -1043,17 +1052,39 @@ code out of the process. The file never chooses these plugins; the policy keeps
 a file's I/O off a third-party connector or driver that the application's
 environment selected but the policy does not allow. So that the open can tell,
 the library records, when it registers a connector or driver, whether it came
-from a plugin.
+from a plugin. The record belongs to the registered connector or driver, not to
+the open that loaded it, so the gates apply however and whenever it was loaded:
+while setting up this open's FAPL, when an earlier FAPL was set up, or from the
+environment at startup. A plugin that is already registered is reused without
+being loaded again — `H5Pset_driver_by_name` finds it and returns it — and the
+gate refuses it just the same, as it does a cached filter (Section 3.4).
 
-The member files of a multi-driver file are opened in two steps. During
-`H5FD_open`, the driver opens them under the names the application gave in
-`H5Pset_fapl_multi` (a family driver likewise opens its members under the
-application's name pattern); those names are the application's own choice
-(Section 2.1). After the shared state exists, the superblock is read, and the
-multi driver replaces those names with the ones stored in the file and opens
-those members. Only those names are chosen by the file. They are checked then,
-like any other file reference, against the snapshot (Section 3.4); a refused
-member fails the open, which has not yet returned.
+The member files of a multi-driver file are opened in two phases. During
+`H5FD_open`, the driver opens a member for each entry in the application's map,
+under the templates the application gave in `H5Pset_fapl_multi`; with the
+`relax` flag, a member that does not exist is skipped. Those names are the
+application's own choice (Section 2.1). After the shared state exists, the
+superblock is read from the superblock member, which the first phase opened
+under the application's name, so the file cannot choose where its own superblock
+comes from. The driver then adopts the map and the name templates stored in the
+file and opens each member that is still missing: one the file's map uses but
+the application's did not, or one the first phase skipped. Only those opens use
+a name the file chose. Each is checked then, like any other file reference,
+against the snapshot (Section 3.4), before the member is opened; a refused
+member fails the open, which has not yet returned. A file whose members were all
+opened under the application's names crosses nothing, so it opens even under
+`strict`. Every member opened in the second phase is checked, even when its
+stored name equals the application's template, because the file caused that
+open.
+
+The multi driver is written against the public API and opens its members with
+`H5FDopen`, so it has no handle on the policy. The check therefore runs in the
+library's driver-open path rather than in the driver: an open made while the
+driver decodes the superblock of a file being opened is recognized as a member
+open under a stored name and checked against that file's snapshot and held
+directory. A policy denial is recorded on the open in progress and fails it,
+even with `relax`, which otherwise skips a member that cannot be opened: a
+denied member is not a missing one.
 
 There is no snapshot yet for the early gates to consult. Enforcement therefore
 runs in two phases over **one resolved value**:
@@ -1170,14 +1201,17 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    before the reopen joins it (Sections 3.2 and 4.1).
 3. **The per-action chokepoints.** Insert the "consult the policy in force, then
    allow or deny" check at each of the eight action sites in the Section 3.4
-   table — external storage, VDS, external links, external references, the
-   multi/family VFD, dynamic filter plugins, VOL connector plugins, and VFD
-   plugins. The VOL connector and VFD sites, including the check on the multi or
-   family driver itself, run during the open, before the snapshot exists, and
-   consult the resolved value;
-   the others, including member files named in the file, consult the snapshot
-   (Section 4.1). Record, when a VOL connector or VFD is registered, whether it
-   was loaded as a plugin, so that the open can tell.
+   table — external storage, VDS, external links, external references,
+   multi-driver members, dynamic filter plugins, VOL connector plugins, and VFD
+   plugins. The VOL connector and VFD sites run during the open, before the
+   snapshot exists, and consult the resolved value; the others, including member
+   files opened under names stored in the file, consult the snapshot (Section
+   4.1). Record, when a VOL connector or VFD is registered, whether it was
+   loaded as a plugin, and keep that record with the registered entry, so that
+   an open that reuses it, without loading it again, is gated too. Check a
+   multi-driver member in the library's driver-open path, which the driver
+   reaches through `H5FDopen`, and keep a denial from being skipped by `relax`
+   (Section 4.1).
 4. **Path confinement (file-reference family).** Canonicalize the target (`..`
    collapsed, made absolute), enforce the allowed prefix and the deny list, refuse
    symbolic links, and open the verified target race-safely (Section 3.4). Open
@@ -1302,7 +1336,7 @@ increment 1 is held to Section 3.4 in full. The increments follow that split:
 | Increment | Adds | Policies the library then accepts |
 | --- | --- | --- |
 | 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the eight actions; the **deny list** and symlink refusal for references with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, and external references are denied whenever anything is restricted, and no allowed prefix is set |
-| 2 | **the allowed prefix** for external storage and multi/family member files: matching, the held prefix directory, and symlink refusal beneath it | adds custom values with an allowed prefix (external links, VDS, and external references still denied whenever anything is restricted) |
+| 2 | **the allowed prefix** for external storage and multi-driver member files: matching, the held prefix directory, and symlink refusal beneath it | adds custom values with an allowed prefix (external links, VDS, and external references still denied whenever anything is restricted) |
 | 3 | **trust propagation** into external-link targets, VDS sources, and external-reference targets, with path confinement of those targets, and the source file's access mode for reference targets | adds `confined` and every remaining custom value — the full policy space |
 
 Three considerations shape this order:
@@ -1342,8 +1376,8 @@ ship with the increment that adds the control. The suite covers:
     (Example [A.2.8](#ex-a28));
   - a reference escaping its allowed prefix via `..` or a symlink: denied by
     path confinement (Example [A.3.1](#ex-a31));
-  - the one-hop-escape case: a restricted action moved into a linked, VDS, or
-    member file is still denied, by propagation (Example [A.5.2](#ex-a52));
+  - the one-hop-escape case: a restricted action moved into a linked or VDS
+    source file is still denied, by propagation (Example [A.5.2](#ex-a52));
   - an external-link FAPL with a policy set that differs from the parent's,
     `legacy` included: following the link fails, and the linked file is not
     opened; one with no policy set is followed under the parent's policy
@@ -1360,8 +1394,12 @@ ship with the increment that adds the control. The suite covers:
     one (Example [A.4.1](#ex-a41)).
 - **Positive (no-false-denial) tests.** Legitimate uses keep working where the
   policy allows them:
-  - external storage, VDS, external links, external references, multi/family,
-    and non-core filters all succeed under permissive and opt-in profiles; and
+  - external storage, VDS, external links, external references, multi-driver
+    members, and non-core filters all succeed under permissive and opt-in
+    profiles;
+  - a multi-driver file whose members all open under the application's names
+    opens under `strict`, as do files opened with the `family`, `splitter`,
+    `onion`, and `subfiling` drivers; and
   - a VDS source file that is missing, rather than denied, still gives fill
     values, as today (Section 3.4).
 - **Fail-safe tests.** For every denial:
@@ -1371,9 +1409,9 @@ ship with the increment that adds the control. The suite covers:
   - the absence of a search or open is checked by test-only counters at the
     first point where each gated action would touch the filesystem — the start
     of the plugin search, and each open of an external-storage file, VDS source,
-    external-link target, external-reference target, or member file — which must
-    not change across a denied operation, and, independently on Linux, by
-    tracing the process's file system calls.
+    external-link target, external-reference target, or member opened under a
+    stored name — which must not change across a denied operation, and,
+    independently on Linux, by tracing the process's file system calls.
 - **Snapshot and lifetime tests.** The policy stays the same for as long as a
   file is open:
   - it is fixed at the start of the open: changing or closing the FAPL
@@ -1414,13 +1452,18 @@ ship with the increment that adds the control. The suite covers:
   - none of this leaks or reads freed memory under a memory checker.
 - **Open-time enforcement tests.** During the open (Section 4.1):
   - before any shared state exists, a policy that denies the action refuses a
-    VOL connector or VFD that was loaded as a plugin, and the multi or family
-    driver, before the connector's file-open callback or the driver's open runs
-    (Example [A.5.4](#ex-a54));
+    VOL connector or VFD that was loaded as a plugin, before the connector's
+    file-open callback or the driver's open runs (Example [A.5.4](#ex-a54));
+  - a VOL connector or VFD plugin registered before this open, by an earlier
+    `H5Pset_driver_by_name` or registration call or from the environment, is
+    refused under `strict` although no plugin is loaded for this open (Example
+    [A.5.4](#ex-a54));
   - denying VOL connector plugins does not deny VFD plugins, and the reverse;
   - a malformed policy is rejected before any of them;
-  - after the shared state exists, a member file name stored in a multi-driver
-    file that the policy refuses fails the open before that member is opened
+  - after the shared state exists, a member opened under a name stored in a
+    multi-driver file — because the file's map uses more members than the
+    application's, or because `relax` skipped one — is checked: one the policy
+    refuses fails the open before that member is opened, also with `relax`
     (Example [A.3.6](#ex-a36));
   - a reopen under a different policy fails before it joins the shared state,
     and its new driver handle is closed (Example [A.5.1](#ex-a51)); and
@@ -2124,35 +2167,44 @@ such as `/tmp/job17`, and gets the behavior of Example [A.3.2](#ex-a32) (Section
 
 #### <a id="ex-a36"></a>A.3.6 Multi-driver member files under a root
 
-A multi-driver file is split across several member files, and it records its
-member file names in its own superblock, so the file, not the application,
-decides where its members live. An application allows the multi/family driver,
-but only under its job directory:
+A multi-driver file stores, in its superblock, a name template for each member
+file. The driver opens members under the application's templates first, and uses
+the stored templates only for members still missing after that (Section 4.1). An
+application opens such files from untrusted jobs, allows multi-driver members
+only under its job directory, and lets missing members be skipped:
 
 ```c
 H5Pset_policy_profile(tmp, H5_POLICY_STRICT, NULL);
 H5Pget_policy_value(tmp, &v);               /* start from strict (Example A.1.2) */
-v.allow_multi_family_vfd = 1;
-v.allowed_path_prefix    = "/srv/jobs/17";
+v.allow_multi_members = 1;
+v.allowed_path_prefix = "/srv/jobs/17";
 H5Pset_policy_value(fapl, &v);
-H5Pset_fapl_multi(fapl, NULL, NULL, NULL, NULL, true);
+H5Pset_fapl_multi(fapl, NULL, NULL, NULL, NULL, true);  /* default map, relax */
 H5Fopen("/srv/jobs/17/data", H5F_ACC_RDONLY, fapl);
 ```
 
-| Member file names recorded in the file | What happens |
+| The file | What happens |
 | --- | --- |
-| `/srv/jobs/17/data-s.h5`, `/srv/jobs/17/data-r.h5`, … | the open succeeds |
-| `/srv/jobs/17/../../../root/x-%s.h5` | the open fails: canonicalizes outside the root |
-| `/dev/shm/x-%s.h5` | the open fails: on the deny list |
+| every member exists under the application's names (`/srv/jobs/17/data-s.h5`, `data-r.h5`, …) | opens: no stored name is used, so it opens under `strict` too |
+| `data-r.h5` is missing; the stored raw-data template is `%s-raw.h5` | opens: `/srv/jobs/17/data-raw.h5` lies under the root |
+| `data-r.h5` is missing; the stored template is `/srv/jobs/17/../../../root/x.h5` | fails before that member is opened: canonicalizes outside the root |
+| `data-r.h5` is missing; the stored template is `/dev/shm/x.h5` | fails before that member is opened: on the deny list |
+| a member must be opened under a stored name, under `strict` instead | fails before that member is opened |
 
-**Result.** Member files are checked like any other file reference, but because
-they are part of the file itself, a refused member fails the whole open, before
-the refused member is opened. The names are checked when the superblock is read
-and the multi driver replaces the application's member names with the ones
-stored in the file. That happens after the file's shared state exists, so the
-check consults the snapshot; the open has not yet returned, so the refusal fails
-it (Section 4.1). This needs increment 2, which adds the allowed prefix for
-multi/family members (Section 4.3).
+**Result.** Only a member opened under a name stored in the file is checked; one
+opened under the application's own template is not. A refused member fails the
+whole open, because it is part of the file, and `relax` does not turn the denial
+into a skipped member. The check runs while the driver decodes the superblock,
+after the file's shared state exists, so it consults the snapshot; the open has
+not yet returned, so the refusal fails it (Section 4.1). A member opened in the
+second phase is checked even when its stored name equals the application's
+template, because the file caused that open. This needs increment 2, which adds
+the allowed prefix for multi-driver members (Section 4.3).
+
+With `relax` false, a missing member fails the open in the first phase, and with
+the default map the second phase then opens nothing, so no stored name is used.
+A stored name reaches an open only when `relax` is true and the file is opened
+read-only, or when the application's map has fewer members than the file's.
 
 ### A.4 Plugins
 
@@ -2272,8 +2324,9 @@ H5Dread(dset, ...);                                          /* fails: policy de
 prefix. Reading the child's dataset is denied, because the parent's policy is
 placed in the FAPL used to open the child and denies external storage there too.
 Without propagation, the attacker would only need to move the external-storage
-dataset one file away. The same holds for a VDS source and for the child's own
-VFD and member-file opens (Sections 3.4 and 4.1).
+dataset one file away. The same holds for a VDS source, and for the child's own
+VFD and any member it opens under a name stored in its superblock (Sections 3.4
+and 4.1).
 
 #### <a id="ex-a53"></a>A.5.3 An external-link FAPL with a different policy is an error
 
@@ -2301,25 +2354,40 @@ is a possible later refinement, not proposed here (Sections 3.4 and 4.5).
 
 #### <a id="ex-a54"></a>A.5.4 Denials before the file's shared state exists
 
-Two opens under `strict`:
+Two opens under `strict`, each with a VFD loaded as a plugin:
 
 ```c
 H5Pset_driver_by_name(fapl1, "my_vfd_plugin", NULL);  /* loads the plugin now */
 H5Pset_policy_profile(fapl1, H5_POLICY_STRICT, NULL);
 H5Fopen("a.h5", H5F_ACC_RDONLY, fapl1);              /* fails */
 
-H5Pset_fapl_family(fapl2, 0, H5P_DEFAULT);           /* family driver */
+H5Pset_driver_by_name(fapl0, "fast_vfd", NULL);       /* loads, registers */
+H5Pset_driver_by_name(fapl2, "fast_vfd", NULL);       /* reused */
 H5Pset_policy_profile(fapl2, H5_POLICY_STRICT, NULL);
-H5Fopen("fam%d.h5", H5F_ACC_RDONLY, fapl2);          /* fails */
+H5Fopen("b.h5", H5F_ACC_RDONLY, fapl2);              /* fails at the gate */
 ```
 
-**Result.** Both opens fail during `H5Fopen`, before the file's shared state,
-and so its snapshot, exists. The first fails before the driver's open runs. The
-plugin itself was already loaded by `H5Pset_driver_by_name`; only the
-loading-state mask or `HDF5_PLUGIN_PRELOAD` can prevent that (Section 3.4). The
-second fails before the family driver opens any member file. These gates consult
-the policy resolved on entry to `H5Fopen`, which is the same value the snapshot
-would have held (Section 4.1).
+**Result.** Both `strict` opens fail during `H5Fopen`, before the driver's open
+runs and before the file's shared state, and so its snapshot, exists. The gates
+consult the policy resolved on entry to `H5Fopen`, which is the same value the
+snapshot would have held (Section 4.1). In the first, the plugin was already
+loaded by `H5Pset_driver_by_name`; only the loading-state mask or
+`HDF5_PLUGIN_PRELOAD` can prevent that (Section 3.4). In the second, the call on
+`fapl0` — set up earlier, for example for trusted files — loads `fast_vfd` and
+registers it, and the library marks the registered driver as loaded from a
+plugin. The call on `fapl2` finds `fast_vfd` already registered and reuses it
+without calling the plugin loader, so a check in the loader would never see it.
+Setting the driver succeeds, because the policy decides use, not setup. The gate
+runs inside `H5Fopen` for `b.h5`, before the driver's open: it finds the mark on
+`fast_vfd`'s registered entry and, since `strict` denies VFD plugins, refuses it
+like a freshly loaded one, as a cached filter is (Example [A.4.3](#ex-a43)). A
+registered driver lasts only while something holds a reference to it, here
+`fapl0`. Had `fapl0` been closed first, with nothing else using `fast_vfd`, the
+driver would be gone; the call on `fapl2` would load it from the plugin again,
+and the gate would refuse it the same way.
+
+A `family` driver set with `H5Pset_fapl_family` is not refused: the application
+chose it and names every member (Section 2.1).
 
 #### <a id="ex-a55"></a>A.5.5 A non-native VOL connector
 
