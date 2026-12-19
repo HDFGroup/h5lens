@@ -89,6 +89,8 @@ controlled outcome; a change that alters any decision is surfaced for review.
 - `unit_consumer.pk` — synthetic consumer-boundary checks for activation and
   deny-by-default behavior.
 - `unit_fsinfo.pk` — file-space-info message validation and version checks.
+- `unit_chunkindex.pk` — fixed-array data-block size arithmetic, including the
+  wrap past the prefix and single emission of the overflow finding.
 - `unit_reached.pk` — reached-structure accounting and completeness checks.
 - `unit_seam.pk` — direct in-process analysis seam checks.
 - `_check.py` — shared report and expectation assertions used by the corpus
@@ -137,7 +139,7 @@ then runs every gate in one pass:
 |---|---|
 | corpus generation | every fixture referenced by the tracked expectations is created before consistency checks inspect it |
 | registry consistency | the cross-file constraints, including that the manifest's claim about libhdf5 matches what was measured |
-| unit checks | datatype, message, file-space-info, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
+| unit checks | datatype, message, file-space-info, chunk-index, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
 | byte-path JSON report | arbitrary-byte host and HDF5 paths produce strict UTF-8 JSON and round-trip through `utf-8-percent-v1` |
 | corpus cases | every `expected/*.yml`: decision, exit code, required findings, evidence locations, forbidden outcomes |
 | differential | h5policy's parse against libhdf5 via h5py / h5dump / h5debug |
@@ -158,14 +160,15 @@ The suite is also wired into CTest (top-level `CMakeLists.txt`), so
 `ctest -R h5policy_regression` runs it from a CMake build. The test is skipped
 if `poke` or `python3` + `h5py` are unavailable.
 
-The seven synthetic in-memory GNU `poke` unit checks have their own CTest
+The eight synthetic in-memory GNU `poke` unit checks have their own CTest
 targets: `h5policy_datatype_regression`, `h5policy_messages_regression`,
-`h5policy_fsinfo_regression`, `h5policy_limits_regression`,
-`h5policy_reached_regression`, `h5policy_consumer_regression`, and
-`h5policy_paths_regression`. So does the timeout/argument wrapper check,
-`h5policy_report_wrapper_regression`. They run independently of
-`h5policy_regression` and need neither `h5py` nor the generated corpus, so a
-CI run that excludes `h5policy_regression` still exercises them.
+`h5policy_fsinfo_regression`, `h5policy_chunkindex_regression`,
+`h5policy_limits_regression`, `h5policy_reached_regression`,
+`h5policy_consumer_regression`, and `h5policy_paths_regression`. So does the
+timeout/argument wrapper check, `h5policy_report_wrapper_regression`. They run
+independently of `h5policy_regression` and need neither `h5py` nor the
+generated corpus, so a CI run that excludes `h5policy_regression` still
+exercises them.
 
 Two self-contained `h5py`-backed checks also have CTest targets,
 `h5policy_snod_unequal_widths_regression` and

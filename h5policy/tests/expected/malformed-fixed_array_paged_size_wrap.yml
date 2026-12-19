@@ -1,0 +1,51 @@
+# REGRESSION GUARD for the paged fixed-array data-block size arithmetic.
+#
+# The FAHD header declares nelmts = 0x1ffbe0880e7622c3 elements.  With 8-byte
+# offsets (o = 8), 8-byte elements and 1024-element pages (page_bits = 10) the
+# pages alone fit in uint64 (all_pages = 0xffff0020fbbf8c3c), so the checked
+# page multiply and add stay silent.  Only adding the data-block prefix
+# (db_prefix = 0xffdf044073c4) wraps: db_prefix + all_pages is exactly 2^64
+# (0x10000000000000000), which wraps uint64 to 0 bytes.  A 0-byte total
+# trivially passes h5policy_checked_addr_range(dblk_addr, 0, file_size).
+#
+# The validator reserves room for the prefix and the short last page before it
+# multiplies the full-page count (npages - 1) by full_page_bytes (those two
+# sizes are already computed by then), so "fixed array data block size
+# overflow" is reported exactly once (it used to be reported up to three
+# times for one cause).
+#
+# ISOLATED: FAHD nelmts and the dataspace `Dim Max` are both patched and the
+# FAHD and object-header checksums are repaired, so the file trips neither
+# H5_CORRUPT_BAD_CHECKSUM nor H5_CORRUPT_FIXED_ARRAY_EXTENT_MISMATCH.  The huge
+# element count also exceeds the profile chunk limit, so H5_RESOURCE_CHUNK_COUNT
+# is emitted as well; it is not asserted here.
+#
+# NON-VACUOUS: measured with the wrap guard removed -- the wrapped 0-byte total
+# passes the range check, the unwrapped prefix checksum helper emits
+# H5_CORRUPT_LENGTH_OVERFLOW ("fixed array data block prefix outside file")
+# without returning, and the walker enters the npages-iteration page loop
+# (0x7fef822039d88c pages), emitting H5_CORRUPT_OFFSET_OUT_OF_FILE and aborting
+# on H5_CORRUPT_STRICT_MAPPING_FAILED past EOF (stop_reason: "mapping_failed",
+# complete: false, walk_completed: false).  The assertions below reject that
+# fallback.
+file: malformed/fixed_array_paged_size_wrap.h5
+profile: untrusted-strict
+expected_decision: reject_corrupt
+expected_exit: 2
+required_findings: [H5_CORRUPT_LENGTH_OVERFLOW]
+expected_finding_counts: {H5_CORRUPT_LENGTH_OVERFLOW: 1}
+expected_analysis:
+  complete: true
+  walk_completed: true
+  findings_truncated: false
+forbidden_findings:
+  - H5_CORRUPT_BAD_CHECKSUM
+  - H5_CORRUPT_FIXED_ARRAY_EXTENT_MISMATCH
+  - H5_CORRUPT_OFFSET_OUT_OF_FILE
+  - H5_CORRUPT_STRICT_MAPPING_FAILED
+  - H5_UNSUPPORTED_WALK_OPERATION_BUDGET
+  - H5_UNSUPPORTED_WALK_TIME_BUDGET
+# MEASURED with `--exercise chunk_index`: outcome=rejected_in_traversal,
+# violations=[].
+h5cve: {family: chunk_index, allowed_statuses: [unexercised]}
+forbidden: [crash, timeout, external_open, plugin_load, write]
