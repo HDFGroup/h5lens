@@ -54,10 +54,10 @@ fun h5policy_validate_local_heap_free_list = (int ios,
     var node_size = 2UL * l;
     var seen = uint<64>[]();
 
-    /* The free-list terminator is 1, matching the legacy heap encoding.  Every
-       other value is an offset into the heap data segment and names a
-       next/size pair.  */
-    while (free_block != 1UL)
+    /* The free-list terminator is H5HL_FREE_NULL.  Every other value, all-ones
+       included, is an offset into the heap data segment and names a next/size
+       pair.  */
+    while (free_block != H5_FORMAT_LHEAP_FREE_NULL)
         {
             if (h5policy_seen_u64(seen, free_block))
                 {
