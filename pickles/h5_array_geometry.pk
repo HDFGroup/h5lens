@@ -67,6 +67,34 @@ fun h5_array_chunk_size_width = (uint<64> raw_elmt_size,
     return raw_elmt_size - 4UL - sizeof_offsets;
 };
 
+/* Expected width of the filtered chunk-size field, from layout context.
+ * Layout v5 (what libhdf5 writes, H5Dfarray.c/H5Dearray.c/H5Dbtree2.c) uses
+ * sizeof_lengths; the published spec tables name sizeof_offsets instead.
+ * Layout v4: 1 + (floor(log2(unfiltered_chunk_bytes)) + 8) / 8, capped at 8.
+ * Any other layout version, or a v4 chunk of 0 bytes, is 0 (undefined).  */
+fun h5_filtered_chunk_size_width = (uint<64> layout_version,
+                                    uint<64> unfiltered_chunk_bytes,
+                                    uint<64> sizeof_lengths) uint<64>:
+{
+    if (layout_version == 5UL)
+        return sizeof_lengths;
+    if (layout_version != 4UL || unfiltered_chunk_bytes == 0UL)
+        return 0UL;
+    var lg = 0UL;
+    var v = unfiltered_chunk_bytes;
+    while (v > 1UL) { v = v / 2UL; lg = lg + 1UL; }
+    var w = 1UL + (lg + 8UL) / 8UL;
+    return (w > 8UL) ? 8UL : w;
+};
+
+/* 1 when the width implied by the raw record size equals the expected width
+ * (and the expected width is defined), else 0.  */
+fun h5_filtered_chunk_size_width_agrees = (uint<64> expected,
+                                           uint<64> implied) uint<64>:
+{
+    return (expected != 0UL && expected == implied) ? 1UL : 0UL;
+};
+
 /* Elements per data-block page, 2^max_dblk_page_nelmts_bits.  0 means "this
  * header cannot page": bits == 0 is the format's "no paging", and bits >= 64
  * names a page larger than any uint<64> element count, so no array could ever

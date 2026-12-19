@@ -82,6 +82,8 @@
  * 
  */
 
+load "h5_array_geometry.pk";
+
 /* ----------------------------------------------------------------------- *
  * Global V2 B-tree parameters
  * ----------------------------------------------------------------------- */
@@ -93,6 +95,9 @@ var global_bt2_depth       = 0UH;   /* B-tree depth (0 = root is a leaf)        
 var global_bt2_nrec        = 0UH;   /* Records in the node being mapped           */
 var global_bt2_ndims       = 1UB;   /* Dataset chunk dimensions (types 10 / 11)     */
 var global_bt2_chunk_size_len = 8UB; /* Filtered chunk-size field bytes (type 11) */
+/* 1 when the width above was inferred from record_size and a caller-supplied
+ * rank, with no layout version or chunk geometry to check it against.  */
+var global_bt2_chunk_size_len_inferred = 1UB;
 
 /* Bytes used for the "nrec in child node" sub-field of each child pointer
  * in an internal node.  Equals ceil(log256(max_records_per_node)).
@@ -343,6 +348,35 @@ fun set_bt2_chunk_size_len_from_hdr = (uint<16> record_size, uint<8> ndims) void
         raise E_inval;
     }
     set_bt2_chunk_size_len(csl as uint<8>);
+    global_bt2_chunk_size_len_inferred = 1UB;
+};
+
+/* Layout-aware variant: the width comes from the layout version and the
+ * unfiltered chunk size (h5_filtered_chunk_size_width), and the record size
+ * must agree with it (offsets + 4 + ndims*8 + width).  Raises E_inval on a
+ * disagreement instead of guessing.  Returns the width.  */
+fun set_bt2_chunk_size_len_from_layout = (uint<16> record_size,
+                                          uint<8> ndims,
+                                          uint<8> layout_version,
+                                          uint<64> unfiltered_chunk_bytes) uint<8>:
+{
+    var want = h5_filtered_chunk_size_width(layout_version as uint<64>,
+                                            unfiltered_chunk_bytes,
+                                            global_sizeof_lengths as uint<64>);
+    var implied = (record_size as uint<64>)
+                  - (global_sizeof_offsets as uint<64>) - 4UL
+                  - (ndims as uint<64>) * 8UL;
+    if (record_size < (global_sizeof_offsets as uint<16>) + 4UH
+                      + (ndims as uint<16>) * 8UH
+        || h5_filtered_chunk_size_width_agrees(want, implied) == 0UL) {
+        printf("v2_btree: type-11 record_size %u16d implies chunk_size_len %u64d but layout v%u8d expects %u64d (ndims=%u8d).\n",
+               record_size, implied, layout_version, want, ndims);
+        raise E_inval;
+    }
+    set_bt2_ndims(ndims);
+    set_bt2_chunk_size_len(want as uint<8>);
+    global_bt2_chunk_size_len_inferred = 0UB;
+    return want as uint<8>;
 };
 
 fun set_bt2_nrec_in_node_bytes = (uint<8> sz) void:
@@ -874,6 +908,8 @@ fun print_v2_btree = (offset<uint<64>,B> off, uint<8> ndims = 0UB) void:
         if (ndims > 0UB)
             set_bt2_ndims(ndims);
         set_bt2_chunk_size_len_from_hdr(hdr.record_size, global_bt2_ndims);
+        printf("  [derived] chunk_size_len=%u8d (inferred without layout context)\n",
+               global_bt2_chunk_size_len);
     }
     hdr._print;
     print_recurse_v2_btree(bytes_to_off(hdr.root_addr_raw));

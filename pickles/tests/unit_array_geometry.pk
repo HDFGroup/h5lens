@@ -5,6 +5,7 @@
 load "common.pk";
 load "earray.pk";
 load "farray.pk";
+load "v2_btree.pk";
 
 var failures = 0;
 
@@ -57,6 +58,18 @@ expect_eq("chunk_size_width_8_4",  h5_array_chunk_size_width(8UL, 4UL), 0UL);
 expect_eq("chunk_size_width_3_4",  h5_array_chunk_size_width(3UL, 4UL), 0UL);
 expect_eq("chunk_size_width_4_8",  h5_array_chunk_size_width(4UL, 8UL), 0UL);
 expect_eq("chunk_size_width_0_0",  h5_array_chunk_size_width(0UL, 0UL), 0UL);
+expect_eq("filt_w_v5_L8",  h5_filtered_chunk_size_width(5UL, 24UL, 8UL), 8UL);
+expect_eq("filt_w_v5_L4",  h5_filtered_chunk_size_width(5UL, 24UL, 4UL), 4UL);
+expect_eq("filt_w_v4_24",  h5_filtered_chunk_size_width(4UL, 24UL, 8UL), 2UL);
+expect_eq("filt_w_v4_255", h5_filtered_chunk_size_width(4UL, 255UL, 8UL), 2UL);
+expect_eq("filt_w_v4_256", h5_filtered_chunk_size_width(4UL, 256UL, 8UL), 3UL);
+expect_eq("filt_w_v4_65536", h5_filtered_chunk_size_width(4UL, 65536UL, 8UL), 4UL);
+expect_eq("filt_w_v4_huge", h5_filtered_chunk_size_width(4UL, MAXU, 8UL), 8UL);
+expect_eq("filt_w_v4_zero", h5_filtered_chunk_size_width(4UL, 0UL, 8UL), 0UL);
+expect_eq("filt_w_v3",     h5_filtered_chunk_size_width(3UL, 24UL, 8UL), 0UL);
+expect_eq("filt_w_agree",  h5_filtered_chunk_size_width_agrees(8UL, 8UL), 1UL);
+expect_eq("filt_w_differ", h5_filtered_chunk_size_width_agrees(8UL, 4UL), 0UL);
+expect_eq("filt_w_undef",  h5_filtered_chunk_size_width_agrees(0UL, 0UL), 0UL);
 expect_eq("chunk_size_width_max_8",
           h5_array_chunk_size_width(MAXU, 8UL), MAXU - 12UL);
 
@@ -267,6 +280,21 @@ set_ea_dblock(4096UL);
 expect_eq("ea_global_dblock_npages", global_ea_dblk_npages, 64UL);
 set_ea_dblock(64UL);
 expect_eq("ea_global_dblock_unpaged", global_ea_dblk_npages, 0UL);
+
+/* ---- v2 B-tree type-11 width from layout context ------------------------ */
+set_global_sizeof_offsets(4UB);
+set_global_sizeof_lengths(8UB);
+/* rank 2, record = 4 + 4 + 16 + 8 = 32 (layout v5, L=8) */
+expect_eq("bt2_layout_v5", set_bt2_chunk_size_len_from_layout(32UH, 2UB, 5UB, 24UL) as uint<64>, 8UL);
+expect_eq("bt2_layout_v5_not_inferred", global_bt2_chunk_size_len_inferred as uint<64>, 0UL);
+/* rank 2, layout v4, 24-byte chunk: width 2, record = 4 + 4 + 16 + 2 = 26 */
+expect_eq("bt2_layout_v4", set_bt2_chunk_size_len_from_layout(26UH, 2UB, 4UB, 24UL) as uint<64>, 2UL);
+var bt2_raised = 0;
+try set_bt2_chunk_size_len_from_layout(26UH, 2UB, 5UB, 24UL);
+catch if E_inval { bt2_raised = 1; }
+expect_true("bt2_layout_mismatch_raises", bt2_raised == 1);
+set_bt2_chunk_size_len_from_hdr(32UH, 2UB);
+expect_eq("bt2_hdr_inferred_flag", global_bt2_chunk_size_len_inferred as uint<64>, 1UL);
 
 if (failures != 0) {
     printf("UNIT ARRAY GEOMETRY: %i32d failure(s)\n", failures);
