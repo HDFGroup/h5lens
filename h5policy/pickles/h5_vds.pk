@@ -513,16 +513,18 @@ fun h5policy_selection_size = (int ios, H5PolicyProfile profile,
                H5S_HYPER_REGULAR can never be set and a version-1 hyperslab is
                always the block-list form -- the regular form does not exist at
                this version.  */
+            /* Charge for the multiplications the shared sizer performs, as when these were
+               separate checked operations.  */
+            h5policy_walk_tick(2UL);
             var sz1 = st == H5S_SEL_HYPERSLABS
                           ? h5_sel_hyper_v1_size(rank1, count1)
                           : h5_sel_points_v1_size(rank1, count1);
             if (sz1 == 0UL)
                 {
-                    h5policy_walk_tick(1UL);
                     h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", off,
                                         object, role + " version-1 selection size overflow");
                     return 0UL;
-                    }
+                }
             return sz1 <= available ? sz1 : 0UL;
         }
     if (st == H5S_SEL_HYPERSLABS && ver == 2UL)
@@ -577,19 +579,24 @@ fun h5policy_selection_size = (int ios, H5PolicyProfile profile,
             h5policy_selection_last_rank = rank2;
             if ((flags2 & 1UL) != 0UL)
                 {
+                    /* Charge for the multiplications the shared sizer performs, as when these were
+                       separate checked operations.  */
+                    h5policy_walk_tick(1UL);
                     var sz2r = h5_sel_hyper_v2_regular_size(rank2);
                     return sz2r <= available ? sz2r : 0UL;
                 }
             if (available < 25UL) return 0UL;
             var blocks2 = h5policy_msg_u64_at(ios, profile, off + 17#B, 8UL);
+            /* Charge for the multiplications the shared sizer performs, as when these were
+               separate checked operations.  */
+            h5policy_walk_tick(2UL);
             var sz2 = h5_sel_hyper_v2_irregular_size(rank2, blocks2);
             if (sz2 == 0UL)
                 {
-                    h5policy_walk_tick(1UL);
                     h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", off,
                                         object, role + " hyperslab selection size overflow");
                     return 0UL;
-                    }
+                }
             return sz2 <= available ? sz2 : 0UL;
         }
     if (st == H5S_SEL_HYPERSLABS && ver == 3UL)
@@ -652,26 +659,30 @@ fun h5policy_selection_size = (int ios, H5PolicyProfile profile,
             h5policy_selection_last_rank = ndims;
             if ((flags & 1UL) != 0UL)
                 {
+                    /* Charge for the multiplications the shared sizer performs, as when these were
+                       separate checked operations.  */
+                    h5policy_walk_tick(1UL);
                     var sz3r = h5_sel_hyper_v3_regular_size(enc, ndims);
                     if (sz3r == 0UL)
                         {
-                            h5policy_walk_tick(1UL);
                             h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", off,
                                                 object, role + " hyperslab selection size overflow");
                             return 0UL;
-                            }
+                        }
                     return sz3r <= available ? sz3r : 0UL;
                 }
             if (enc > available - 14UL) return 0UL;
             var blocks = h5policy_msg_u64_at(ios, profile, off + 14#B, enc);
+            /* Charge for the multiplications the shared sizer performs, as when these were
+               separate checked operations.  */
+            h5policy_walk_tick(2UL);
             var sz3 = h5_sel_hyper_v3_irregular_size(enc, ndims, blocks);
             if (sz3 == 0UL)
                 {
-                    h5policy_walk_tick(1UL);
                     h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", off,
                                         object, role + " hyperslab selection size overflow");
                     return 0UL;
-                    }
+                }
             return sz3 <= available ? sz3 : 0UL;
         }
     if (st == H5S_SEL_POINTS && ver == 2UL)
@@ -717,14 +728,16 @@ fun h5policy_selection_size = (int ios, H5PolicyProfile profile,
             h5policy_selection_last_rank = ndimsp;
             if (encp > available - 13UL) return 0UL;
             var points = h5policy_msg_u64_at(ios, profile, off + 13#B, encp);
+            /* Charge for the multiplications the shared sizer performs, as when these were
+               separate checked operations.  */
+            h5policy_walk_tick(2UL);
             var szp = h5_sel_points_v2_size(encp, ndimsp, points);
             if (szp == 0UL)
                 {
-                    h5policy_walk_tick(1UL);
                     h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", off,
                                         object, role + " point selection size overflow");
                     return 0UL;
-                    }
+                }
             return szp <= available ? szp : 0UL;
         }
     return 0UL;

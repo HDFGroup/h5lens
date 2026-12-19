@@ -137,7 +137,7 @@ fun h5_sel_have = (byte[] data, uint<64> off, uint<64> need) int:
    fit in 64 bits.
 
    Only HEADER bytes are bounds-checked against DATA.  The returned total may
-   exceed the bytes DATA holds -- callers pass a 24-byte probe and must compare
+   exceed the bytes DATA holds -- callers pass a bounded header probe (min(avail, 25) bytes) and must compare
    the result against the real container size before mapping that many bytes.
    NONE and ALL need only their 8-byte type/version prefix.  */
 fun h5_sel_encoded_size = (byte[] data, uint<64> off) uint<64>:

@@ -141,7 +141,7 @@ load "h5_selection.pk";
  * type/version, an invalid header field, a truncated header, or an
  * overflowing size.  The sizing rules live in h5_selection.pk, shared with
  * h5policy.  Only header bytes are bounds-checked: the result can exceed
- * data'length when DATA is a 24-byte probe, so callers must bound it against
+ * data'length when DATA is a bounded header probe (min(avail, 25) bytes), so callers must bound it against
  * the real container before mapping that many bytes.
  * ----------------------------------------------------------------------- */
 

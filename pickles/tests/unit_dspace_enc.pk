@@ -233,7 +233,9 @@ expect_size("hyper_v0_invalid",
 expect_size("hyper_v4_invalid",
             le(2UL, 4UL) + le(4UL, 4UL) + zeros(32UL), 0UL);
 
-/* ---- 24-byte probes (as vds.pk and ref_enc.pk pass them) ---------------- */
+/* ---- 24-byte and 25-byte header slices ----------------------------------
+   dspace_enc.pk, vds.pk and ref_enc.pk pass min(avail, 25) bytes; these cases
+   cut the header at 24 and 25 bytes to cover both sides of that bound.  */
 
 /* The result is the FULL selection size and may exceed the probe.  */
 expect_size("probe24_points_v1",
@@ -460,6 +462,73 @@ agree("hyper_v2_irregular_overflow",
       mk_hyper_v2_hdr(0xffffffffffffffffUL, 1UL));
 agree("hyper_v3_irregular_overflow",
       mk_hyper_v3_hdr(8UL, 32UL, 0xffffffffffffffffUL));
+
+/* ---- walk-operation accounting ------------------------------------------ */
+
+/* h5policy_selection_size charges (bytes read + 1) per bounded scalar read
+   (h5policy_msg_bytes), plus the checked multiplications the shared sizer
+   performs on that arm (1 for the regular v2/v3 hyperslab, 2 for v1,
+   irregular v2/v3 and points v2), whether the size is valid or overflows.
+   Reads below are written as (width + 1) terms.  */
+fun ops_of = (byte[] buf) uint<64>:
+{
+    var oios = open("*unit-dspace-enc-ops*");
+    byte[buf'length] @ oios : 0#B = buf;
+    h5policy_reset_findings;
+    h5policy_selection_reported = 0;
+    h5policy_walk_ops = 0UL;
+    h5policy_selection_size(oios, H5_UNTRUSTED_STRICT, 0#B,
+                            buf'length as uint<64>, "/unit", "unit", "unit");
+    close(oios);
+    return h5policy_walk_ops;
+}
+
+fun expect_ops = (string name, byte[] buf, uint<64> want) void:
+{
+    var got = ops_of(buf);
+    if (got == want)
+        printf("PASS ops_%s\n", name);
+    else
+        {
+            printf("FAIL ops_%s: got=%u64d want=%u64d\n", name, got, want);
+            failures = failures + 1;
+        }
+}
+
+/* type + version reads: 2 * (4 + 1).  */
+var OPS_PREFIX = 10UL;
+
+expect_ops("none", mk_simple(0UL, 1UL), OPS_PREFIX);
+expect_ops("all", mk_simple(3UL, 1UL), OPS_PREFIX);
+/* v1: prefix + rank(4+1) + count(4+1), then 2 mul ticks.  */
+expect_ops("points_v1", mk_v1(1UL, 2UL, 3UL, 0UL, 24UL),
+           OPS_PREFIX + 10UL + 2UL);
+expect_ops("hyper_v1", mk_v1(2UL, 2UL, 2UL, 0UL, 32UL),
+           OPS_PREFIX + 10UL + 2UL);
+expect_ops("hyper_v1_overflow", mk_v1(2UL, 2UL, 0xffffffffUL, 0UL, 0UL),
+           OPS_PREFIX + 10UL + 2UL);
+/* v2: prefix + flags(1+1) + rank(4+1) [+ blocks(8+1)].  */
+expect_ops("hyper_v2_regular", mk_hyper_v2(1UL, 3UL, 0UL, 0UL),
+           OPS_PREFIX + 7UL + 1UL);
+expect_ops("hyper_v2_irregular", mk_hyper_v2(0UL, 2UL, 0UL, 2UL),
+           OPS_PREFIX + 7UL + 9UL + 2UL);
+expect_ops("hyper_v2_irregular_overflow",
+           mk_hyper_v2_hdr(0xffffffffffffffffUL, 1UL),
+           OPS_PREFIX + 7UL + 9UL + 2UL);
+/* v3 / points v2: prefix + flags(1+1) + enc(1+1) + rank(4+1) [+ count(enc+1)];
+   points v2 has no flags byte.  */
+expect_ops("hyper_v3_regular", mk_hyper_v3(1UL, 8UL, 2UL, 0UL),
+           OPS_PREFIX + 9UL + 1UL);
+expect_ops("hyper_v3_irregular", mk_hyper_v3(0UL, 8UL, 2UL, 3UL),
+           OPS_PREFIX + 9UL + 9UL + 2UL);
+expect_ops("hyper_v3_irregular_overflow",
+           mk_hyper_v3_hdr(8UL, 32UL, 0xffffffffffffffffUL),
+           OPS_PREFIX + 9UL + 9UL + 2UL);
+expect_ops("points_v2", mk_points_v2(8UL, 2UL, 3UL),
+           OPS_PREFIX + 7UL + 9UL + 2UL);
+expect_ops("points_v2_overflow",
+           mk_points_v2_hdr(8UL, 32UL, 0xffffffffffffffffUL),
+           OPS_PREFIX + 7UL + 9UL + 2UL);
 
 if (failures != 0)
     {
