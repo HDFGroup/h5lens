@@ -103,11 +103,20 @@ fun lh_fl_is_empty = (byte[] raw) int:
     return bytes_to_u64_le(raw) == H5_FORMAT_LHEAP_FREE_NULL;
 };
 
-/* Walk the free list the way H5HL__fl_deserialize does and return a short
- * description of the first defect, or "" when the list is empty or sound.
- * Every node must lie inside the data segment, have a nonzero next offset
- * and a size that stays inside the segment.  The node count is bounded by
- * how many nodes fit, so a cycle is reported instead of looping forever.
+/* Walk the free list and return a short description of the first defect,
+ * or "" when the list is empty or sound.
+ *
+ * Follows H5HL__fl_deserialize: walk from the head to H5_FORMAT_LHEAP_FREE_NULL
+ * (1), rejecting out-of-range offsets and sizes (all-FF included) and a zero
+ * next offset.
+ *
+ * Goes beyond H5HL__fl_deserialize, which does not check these on read: it
+ * bounds the walk to detect cycles, rejects overlapping blocks, and rejects
+ * blocks smaller than 2 * sizeof_lengths (the {next, size} header required by
+ * the spec; libhdf5's allocation minimum H5HL_SIZEOF_FREE rounds that up to
+ * 8 bytes, which differs only for 2-byte lengths).  So "free_list INVALID"
+ * does not always mean libhdf5 would reject the heap on read.
+ *
  * Callers must not map a free block when this returns a nonempty string.  */
 fun lh_fl_problem = (byte[] head_raw, uint<64> dss,
                      offset<uint<64>,B> dsa_off) string:
@@ -216,9 +225,10 @@ fun print_local_heap = (offset<uint<64>,B> off) void:
     var data = byte[dss] @ dsa_off;
     printf("    raw=%v\n", data);
 
-    /* A head or link that libhdf5 would refuse (all-FF, out of range, a cycle)
-     * is reported and the free list is then treated as absent, so neither the
-     * traversal nor the string scan maps memory outside the segment.  */
+    /* An invalid head or link (all-FF, out of range, a cycle, or one of the
+     * stricter checks in lh_fl_problem) is reported and the free list is
+     * then treated as absent, so neither the traversal nor the string scan
+     * maps memory outside the segment.  */
     var fl_problem = lh_fl_problem(h.free_list_head_raw, dss, dsa_off);
     var fl_present = !lh_fl_is_empty(h.free_list_head_raw) && fl_problem == "";
     if (fl_problem != "")

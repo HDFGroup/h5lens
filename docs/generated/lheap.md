@@ -14,10 +14,11 @@ The data segment holds null-terminated strings, each padded with
 trailing zeros to an 8-byte boundary. Byte 0 of the segment is always a
 null byte serving as the empty-string sentinel. Unused regions are
 chained into a singly-linked free list; each free block records the
-offset of the next free block and its own size. A single sentinel marks the
-end of the list: the value 1 (`H5HL_FREE_NULL`). An all-ones value is
-not a sentinel; libhdf5 treats it as an out-of-range offset and refuses
-the heap.
+offset of the next free block and its own size. A single sentinel marks
+both an empty free list and the end of the list: the value 1
+(`H5HL_FREE_NULL`). The format specification gives the undefined address
+(all-ones) as the free-list head when there is no free block, whereas
+libhdf5 writes 1 and rejects all-ones as an out-of-range offset.
 
 All fields are stored in little-endian byte order.
 
@@ -50,7 +51,7 @@ Local heap header (signature 'HEAP'). Records the size and file address of the d
 | Version | `version` | Local heap version. Must be 0. |
 | Reserved | `reserved` | Reserved. Must be zero (3 bytes). |
 | Data Seg Size Raw | `data_seg_size_raw` | Total number of bytes allocated for the data segment (`sizeof_lengths` bytes). |
-| Free List Head Raw | `free_list_head_raw` | Data-segment byte offset of the first free block (`sizeof_lengths` bytes). The value 1 (`H5HL_FREE_NULL`) indicates that the heap has no free blocks. An all-ones value is out of range and is not accepted. |
+| Free List Head Raw | `free_list_head_raw` | Data-segment byte offset of the first free block (`sizeof_lengths` bytes). The format specification gives the undefined address (all-ones) when there is no free block; libhdf5 writes 1 (`H5HL_FREE_NULL`) and rejects all-ones as out of range. |
 | Data Seg Address Raw | `data_seg_addr_raw` | File address of the data segment's first byte (`sizeof_offsets` bytes). |
 
 
@@ -58,7 +59,7 @@ Local heap header (signature 'HEAP'). Records the size and file address of the d
 
 Pickle type: `lh_free_blk`.
 
-One free block in the local heap's data segment. Free blocks form a singly-linked list sorted by ascending data-segment offset. The minimum free block size is `2 × sizeof_lengths` bytes.
+One free block in the local heap's data segment. Free blocks form a singly-linked list whose data-segment offsets need not be in ascending order. The minimum free block size is `2 × sizeof_lengths` bytes.
 
 **Fields: Local Heap Free-list Block**
 
