@@ -1,0 +1,220 @@
+/* h5_array_geometry.pk - pure Fixed Array / Extensible Array geometry.  */
+
+/* Copyright (C) 2026 The HDF Group.  */
+
+/* This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/*
+ * The one canonical implementation of the Fixed Array (H5FA) and Extensible
+ * Array (H5EA) size formulas.  Three consumers share it:
+ *
+ *   pickles/farray.pk, pickles/earray.pk
+ *       set_fa_* / set_ea_* store the results in the interactive global_fa_* /
+ *       global_ea_* variables.
+ *   h5policy/pickles/h5_chunkindex.pk
+ *       the validator, which must not touch those mutable globals.
+ *
+ * THIS FILE MUST NEVER DECLARE A `var`.  Poke re-executes a pickle's top-level
+ * statements on every `load`, so a mutable global declared here (or in
+ * farray.pk / earray.pk, which h5_policy.pk therefore must not load) would be
+ * reset to its initial value whenever a second consumer loads it, silently
+ * clobbering state that h5explain accumulated.  Functions only.
+ *
+ * Contract of every function below:
+ *   - pure: arguments in, value out; no globals read or written, nothing
+ *     printed, nothing raised;
+ *   - total over uint<64>: no intermediate value wraps, and no shift count
+ *     reaches 64 (poke raises out-of-bounds there);
+ *   - a result that cannot be represented, or a geometry that is not defined,
+ *     is 0.  Where 0 is also a legal value the function says so.
+ * Callers that must REPORT an overflow (h5policy) multiply the results with
+ * their own checked helpers; these functions only keep the arithmetic from
+ * wrapping.
+ *
+ * Requires common.pk (log2_pow2) to be loaded first.  It is not loaded here:
+ * common.pk declares mutable globals of its own.
+ */
+
+/* ceil(n / d); 0 when d == 0.  Written so that n + d - 1 is never formed.  */
+fun h5_array_ceil_div = (uint<64> n, uint<64> d) uint<64>:
+{
+    if (d == 0UL)
+        return 0UL;
+    return n / d + (((n % d) != 0UL) ? 1UL : 0UL);
+};
+
+/* Width in bytes of the post-filter chunk-size field of a filtered element
+ * (client ID 1): whatever remains of raw_elmt_size after the sizeof_offsets
+ * chunk address and the 4-byte filter mask.  0 when nothing remains.  The
+ * caller decides whether the client is filtered at all.  */
+fun h5_array_chunk_size_width = (uint<64> raw_elmt_size,
+                                 uint<64> sizeof_offsets) uint<64>:
+{
+    if (raw_elmt_size < 4UL || raw_elmt_size - 4UL <= sizeof_offsets)
+        return 0UL;
+    return raw_elmt_size - 4UL - sizeof_offsets;
+};
+
+/* Elements per data-block page, 2^max_dblk_page_nelmts_bits.  0 means "this
+ * header cannot page": bits == 0 is the format's "no paging", and bits >= 64
+ * names a page larger than any uint<64> element count, so no array could ever
+ * exceed it.  */
+fun h5_array_page_nelmts = (uint<64> bits) uint<64>:
+{
+    if (bits == 0UL || bits >= 64UL)
+        return 0UL;
+    return 1UL <<. bits;
+};
+
+/* Bytes of page-init bitmap for npages pages: ceil(npages / 8).  Also the
+ * per-data-block size of the Extensible Array's bitmap.  */
+fun h5_array_page_init_size = (uint<64> npages) uint<64>:
+{
+    return h5_array_ceil_div(npages, 8UL);
+};
+
+/* ----------------------------------------------------------------------- *
+ * Fixed Array
+ * ----------------------------------------------------------------------- */
+
+/* Number of data-block pages: ceil(nelmts / page_nelmts) when the array is
+ * paged (nelmts > page_nelmts), else 0.  page_nelmts is h5_array_page_nelmts.  */
+fun h5_fa_npages = (uint<64> nelmts, uint<64> page_nelmts) uint<64>:
+{
+    if (page_nelmts == 0UL || nelmts <= page_nelmts)
+        return 0UL;
+    return h5_array_ceil_div(nelmts, page_nelmts);
+};
+
+/* Elements in the final page; nelmts itself when the array is not paged.  The
+ * product (npages - 1) * page_nelmts is below nelmts, so it cannot wrap.  */
+fun h5_fa_last_page_nelmts = (uint<64> nelmts, uint<64> page_nelmts) uint<64>:
+{
+    var npages = h5_fa_npages(nelmts, page_nelmts);
+    if (npages == 0UL)
+        return nelmts;
+    return nelmts - (npages - 1UL) * page_nelmts;
+};
+
+/* The FA data block's page-init bitmap is h5_array_page_init_size(npages).  */
+
+/* ----------------------------------------------------------------------- *
+ * Extensible Array
+ * ----------------------------------------------------------------------- */
+
+/* Bytes of the array-offset field of EASB/EADB: ceil(max_nelmts_bits / 8).  */
+fun h5_ea_arr_off_size = (uint<64> max_nelmts_bits) uint<64>:
+{
+    return h5_array_ceil_div(max_nelmts_bits, 8UL);
+};
+
+/* Secondary-block count: 1 + max_nelmts_bits - log2(data_blk_min_elmts),
+ * saturating at UINT64_MAX.  0 when log2(data_blk_min_elmts) exceeds max_nelmts_bits (invalid header).
+ * data_blk_min_elmts must be a power of two; see is_power_of_two.  */
+fun h5_ea_nsblks = (uint<64> max_nelmts_bits,
+                    uint<64> data_blk_min_elmts) uint<64>:
+{
+    var min_bits = log2_pow2(data_blk_min_elmts);
+    if (min_bits > max_nelmts_bits)
+        return 0UL;
+    var span = max_nelmts_bits - min_bits;
+    if (span == 0xffffffffffffffffUL)
+        return 0xffffffffffffffffUL;
+    return 1UL + span;
+};
+
+/* Secondary-block groups whose data-block addresses live in the index block:
+ * H5EA_SBLK_FIRST_IDX(m) = 2 * log2(sup_blk_min_data_ptrs).  */
+fun h5_ea_iblk_nsblks = (uint<64> sup_blk_min_data_ptrs) uint<64>:
+{
+    return 2UL * log2_pow2(sup_blk_min_data_ptrs);
+};
+
+/* Data-block addresses in the index block: 2 * (sup_blk_min_data_ptrs - 1).
+ * Saturates at UINT64_MAX; 0 when sup_blk_min_data_ptrs is 0.  */
+fun h5_ea_ndblk_addrs = (uint<64> sup_blk_min_data_ptrs) uint<64>:
+{
+    if (sup_blk_min_data_ptrs == 0UL)
+        return 0UL;
+    if (sup_blk_min_data_ptrs - 1UL > 0x7fffffffffffffffUL)
+        return 0xffffffffffffffffUL;
+    return 2UL * (sup_blk_min_data_ptrs - 1UL);
+};
+
+/* Secondary-block addresses in the index block: nsblks - iblk_nsblks, or 0
+ * when the index block would already cover every group.  */
+fun h5_ea_nsblk_addrs = (uint<64> nsblks, uint<64> iblk_nsblks) uint<64>:
+{
+    if (iblk_nsblks >= nsblks)
+        return 0UL;
+    return nsblks - iblk_nsblks;
+};
+
+/* Data blocks in secondary block u: 2^(u / 2) (H5_EXP2(u / 2)).  0 when the
+ * count does not fit (u >= 128).  Never 0 otherwise.  */
+fun h5_ea_sblk_ndblks = (uint<64> sblk_idx) uint<64>:
+{
+    var shift = sblk_idx / 2UL;
+    if (shift >= 64UL)
+        return 0UL;
+    return 1UL <<. shift;
+};
+
+/* The power-of-two factor of H5EA_SBLK_DBLK_NELMTS(u, min):
+ * 2^((u + 1) / 2).  0 when it does not fit.  (u + 1) is written as
+ * u / 2 + u % 2 so that u == UINT64_MAX cannot wrap.  */
+fun h5_ea_sblk_dblk_factor = (uint<64> sblk_idx) uint<64>:
+{
+    var shift = sblk_idx / 2UL + sblk_idx % 2UL;
+    if (shift >= 64UL)
+        return 0UL;
+    return 1UL <<. shift;
+};
+
+/* Elements in each data block of secondary block u:
+ * 2^((u + 1) / 2) * data_blk_min_elmts.  0 when the product does not fit
+ * (or data_blk_min_elmts is 0).  */
+fun h5_ea_dblk_nelmts = (uint<64> sblk_idx,
+                         uint<64> data_blk_min_elmts) uint<64>:
+{
+    var factor = h5_ea_sblk_dblk_factor(sblk_idx);
+    if (factor == 0UL || data_blk_min_elmts == 0UL)
+        return 0UL;
+    if (data_blk_min_elmts > 0xffffffffffffffffUL / factor)
+        return 0UL;
+    return factor * data_blk_min_elmts;
+};
+
+/* Pages in a data block of dblk_nelmts elements: dblk_nelmts / page_nelmts
+ * when it is paged (dblk_nelmts > page_nelmts), else 0.  EA data-block sizes
+ * are meant to divide evenly into pages; a caller that must reject a
+ * remainder checks dblk_nelmts % page_nelmts itself.  The page-init bitmap of
+ * one data block is h5_array_page_init_size(npages).  */
+fun h5_ea_dblk_npages = (uint<64> dblk_nelmts, uint<64> page_nelmts) uint<64>:
+{
+    if (page_nelmts == 0UL || dblk_nelmts <= page_nelmts)
+        return 0UL;
+    return dblk_nelmts / page_nelmts;
+};
+
+/* Page-init bytes of a whole secondary block: ndblks * dblk_page_init_size.
+ * Saturates at UINT64_MAX instead of wrapping.  */
+fun h5_ea_total_page_init_size = (uint<64> ndblks,
+                                  uint<64> dblk_page_init_size) uint<64>:
+{
+    if (ndblks != 0UL && dblk_page_init_size > 0xffffffffffffffffUL / ndblks)
+        return 0xffffffffffffffffUL;
+    return ndblks * dblk_page_init_size;
+};

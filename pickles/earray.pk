@@ -31,7 +31,7 @@
  *   (poke) .load pickles/superblock.pk   <- sets global_sizeof_offsets and
  *                                                global_sizeof_lengths
  *   (poke) .load pickles/ohdr.pk
- *   (poke) .load pickles/earray.pk
+ *   (poke) .load pickles/earray.pk       <- loads h5_array_geometry.pk itself
  *
  * Quick start:
  *
@@ -111,6 +111,11 @@
  *   data block address table.
  */
 
+/* The size formulas live in h5_array_geometry.pk, a pickle of pure functions
+ * with no `var`, so h5policy can share them without loading this file and
+ * re-running the global_ea_* declarations below.  */
+load "h5_array_geometry.pk";
+
 /* ----------------------------------------------------------------------- *
  * Global Extensible Array parameters
  *
@@ -160,11 +165,9 @@ fun set_ea_client_id = (uint<8> id) int:
 fun set_ea_raw_elmt_size = (uint<8> sz) int:
 {
     global_ea_raw_elmt_size = sz;
-    var off_sz = global_sizeof_offsets as uint<8>;
-    if (sz > off_sz + 4UB)
-        global_ea_chunk_size_len = sz - off_sz - 4UB;
-    else
-        global_ea_chunk_size_len = 0UB;
+    global_ea_chunk_size_len =
+        h5_array_chunk_size_width(sz as uint<64>,
+                                  global_sizeof_offsets as uint<64>) as uint<8>;
     return 1;
 };
 
@@ -172,8 +175,7 @@ fun set_ea_max_nelmts_bits = (uint<8> bits) int:
 {
     global_ea_max_nelmts_bits = bits;
     /* arr_off_size = ceil(max_nelmts_bits / 8)                             */
-    global_ea_arr_off_size =
-        ((bits as uint<64> + 7UL) / 8UL) as uint<8>;
+    global_ea_arr_off_size = h5_ea_arr_off_size(bits as uint<64>) as uint<8>;
     return 1;
 };
 
@@ -188,9 +190,8 @@ fun set_ea_data_blk_min_elmts = (uint<8> min_elmts) int:
     global_ea_data_blk_min_elmts = min_elmts;
     /* nsblks = 1 + (max_nelmts_bits - log2(data_blk_min_elmts))           */
     global_ea_nsblks =
-        1UL
-        + (global_ea_max_nelmts_bits as uint<64>)
-        - log2_pow2(min_elmts as uint<64>);
+        h5_ea_nsblks(global_ea_max_nelmts_bits as uint<64>,
+                     min_elmts as uint<64>);
     return 1;
 };
 
@@ -198,21 +199,19 @@ fun set_ea_sup_blk_min_data_ptrs = (uint<8> m) int:
 {
     global_ea_sup_blk_min_data_ptrs = m;
     /* iblk_nsblks = H5EA_SBLK_FIRST_IDX(m) = 2 * log2(m)                 */
-    global_ea_iblk_nsblks  = 2UL * log2_pow2(m as uint<64>);
+    global_ea_iblk_nsblks  = h5_ea_iblk_nsblks(m as uint<64>);
     /* ndblk_addrs = 2 * (m - 1)                                           */
-    global_ea_ndblk_addrs  = 2UL * ((m as uint<64>) - 1UL);
+    global_ea_ndblk_addrs  = h5_ea_ndblk_addrs(m as uint<64>);
     /* nsblk_addrs = total nsblks - sblks already covered by dblk_addrs    */
-    global_ea_nsblk_addrs  = global_ea_nsblks - global_ea_iblk_nsblks;
+    global_ea_nsblk_addrs  =
+        h5_ea_nsblk_addrs(global_ea_nsblks, global_ea_iblk_nsblks);
     return 1;
 };
 
 fun set_ea_max_dblk_page_nelmts_bits = (uint<8> bits) int:
 {
     global_ea_max_dblk_page_nelmts_bits = bits;
-    if (bits > 0UB)
-        global_ea_dblk_page_nelmts = 1UL <<. (bits as uint<64>);
-    else
-        global_ea_dblk_page_nelmts = 0UL;
+    global_ea_dblk_page_nelmts = h5_array_page_nelmts(bits as uint<64>);
     return 1;
 };
 
@@ -228,24 +227,18 @@ fun set_ea_max_dblk_page_nelmts_bits = (uint<8> bits) int:
 fun set_ea_sblock_idx = (uint<64> sblk_idx) void:
 {
     global_ea_sblk_idx       = sblk_idx;
-    global_ea_sblk_ndblks    = 1UL <<. (sblk_idx / 2UL);
+    global_ea_sblk_ndblks    = h5_ea_sblk_ndblks(sblk_idx);
     global_ea_sblk_dblk_nelmts =
-        (1UL <<. ((sblk_idx + 1UL) / 2UL))
-        * (global_ea_data_blk_min_elmts as uint<64>);
-
-    if (global_ea_dblk_page_nelmts > 0UL
-        && global_ea_sblk_dblk_nelmts > global_ea_dblk_page_nelmts) {
-        global_ea_sblk_dblk_npages =
-            global_ea_sblk_dblk_nelmts / global_ea_dblk_page_nelmts;
-        global_ea_sblk_dblk_page_init_size =
-            (global_ea_sblk_dblk_npages + 7UL) / 8UL;
-    } else {
-        global_ea_sblk_dblk_npages         = 0UL;
-        global_ea_sblk_dblk_page_init_size = 0UL;
-    }
-
+        h5_ea_dblk_nelmts(sblk_idx,
+                          global_ea_data_blk_min_elmts as uint<64>);
+    global_ea_sblk_dblk_npages =
+        h5_ea_dblk_npages(global_ea_sblk_dblk_nelmts,
+                          global_ea_dblk_page_nelmts);
+    global_ea_sblk_dblk_page_init_size =
+        h5_array_page_init_size(global_ea_sblk_dblk_npages);
     global_ea_sblk_total_page_init_size =
-        global_ea_sblk_ndblks * global_ea_sblk_dblk_page_init_size;
+        h5_ea_total_page_init_size(global_ea_sblk_ndblks,
+                                   global_ea_sblk_dblk_page_init_size);
 };
 
 /* ----------------------------------------------------------------------- *
@@ -257,11 +250,8 @@ fun set_ea_sblock_idx = (uint<64> sblk_idx) void:
 fun set_ea_dblock = (uint<64> nelmts) void:
 {
     global_ea_dblk_nelmts = nelmts;
-    if (global_ea_dblk_page_nelmts > 0UL
-        && nelmts > global_ea_dblk_page_nelmts)
-        global_ea_dblk_npages = nelmts / global_ea_dblk_page_nelmts;
-    else
-        global_ea_dblk_npages = 0UL;
+    global_ea_dblk_npages = h5_ea_dblk_npages(nelmts,
+                                              global_ea_dblk_page_nelmts);
 };
 
 /* ----------------------------------------------------------------------- *
@@ -428,10 +418,9 @@ type ea_iblock = struct {
         var dblk_idx = 0UL;
         var u = 0UL;
         while (u < global_ea_iblk_nsblks) {
-            var sblk_ndblks     = 1UL <<. (u / 2UL);
+            var sblk_ndblks     = h5_ea_sblk_ndblks(u);
             var sblk_dblk_nelmts =
-                (1UL <<. ((u + 1UL) / 2UL))
-                * (global_ea_data_blk_min_elmts as uint<64>);
+                h5_ea_dblk_nelmts(u, global_ea_data_blk_min_elmts as uint<64>);
             var j = 0UL;
             while (j < sblk_ndblks) {
                 printf("  dblk_addrs[%u64d] (sblk_grp=%u64d, nelmts=%u64d): addr=%u64d\n",
@@ -714,10 +703,9 @@ fun print_ea = (offset<uint<64>,B> off) void:
     var dblk_idx = 0UL;
     var u = 0UL;
     while (u < global_ea_iblk_nsblks) {
-        var sblk_ndblks     = 1UL <<. (u / 2UL);
+        var sblk_ndblks     = h5_ea_sblk_ndblks(u);
         var sblk_dblk_nelmts =
-            (1UL <<. ((u + 1UL) / 2UL))
-            * (global_ea_data_blk_min_elmts as uint<64>);
+            h5_ea_dblk_nelmts(u, global_ea_data_blk_min_elmts as uint<64>);
         var j = 0UL;
         while (j < sblk_ndblks) {
             if (!is_undef_bytes(ib.dblk_addrs[dblk_idx])) {

@@ -339,6 +339,16 @@ if(POKE_EXECUTABLE)
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
     add_test(
+        NAME pickle_array_geometry_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_array_geometry.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(pickle_array_geometry_regression PROPERTIES
+        TIMEOUT 30
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
+    add_test(
         NAME pickle_drv_info_regression
         COMMAND "${POKE_EXECUTABLE}" --quiet -L
                 "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_drv_info.pk"
@@ -504,10 +514,10 @@ if(POKE_EXECUTABLE)
     )
     set_tests_properties(pickle_bt2_geometry PROPERTIES TIMEOUT 30
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles")
-    # These seven h5policy unit checks are synthetic and in-memory: they need
+    # These eight h5policy unit checks are synthetic and in-memory: they need
     # only poke, not h5py or the generated corpus, so CI's `checks` job (which
     # excludes ^h5policy_regression$) still exercises them.
-    foreach(H5POLICY_UNIT datatype messages fsinfo limits reached consumer paths)
+    foreach(H5POLICY_UNIT datatype messages fsinfo chunkindex limits reached consumer paths)
         add_test(
             NAME h5policy_${H5POLICY_UNIT}_regression
             COMMAND "${POKE_EXECUTABLE}" --quiet -L
