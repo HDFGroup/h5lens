@@ -1233,7 +1233,8 @@ fun h5policy_validate_ohdr_raw = (int ios,
                                          "corrupt", root_off, object,
                                          "object-header size overflow");
             var total_size =
-                h5policy_checked_add_u64(total_without_checksum, 4UL,
+                h5policy_checked_add_u64(total_without_checksum,
+                                         H5_FORMAT_OHDR_CHECKSUM_BYTES,
                                          0xffffffffffffffffUL,
                                          "H5_CORRUPT_LENGTH_OVERFLOW",
                                          "corrupt", root_off, object,
@@ -1260,10 +1261,10 @@ fun h5policy_validate_ohdr_raw = (int ios,
 
             var checksum_bytes = h5policy_map_bytes(ios, profile,
                                                     root_off,
-                                                    total_size - 4UL);
+                                                    total_size - H5_FORMAT_OHDR_CHECKSUM_BYTES);
             var stored_checksum = lookup3_u32_le(h5policy_map_bytes(ios, profile,
-                                                                    root_off + (total_size - 4UL)#B,
-                                                                    4UL));
+                                                                    root_off + (total_size - H5_FORMAT_OHDR_CHECKSUM_BYTES)#B,
+                                                                    H5_FORMAT_OHDR_CHECKSUM_BYTES));
             var checksum = lookup3_hashlittle(checksum_bytes, 0);
             if (checksum != stored_checksum)
                 h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM",

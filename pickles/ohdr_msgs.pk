@@ -530,6 +530,55 @@ var CONT_ID = H5O_CONT_ID as int;
    msg_payload_offset_in_ohdr() for this specific message type. */
 var DRVINFO_ID = H5O_DRVINFO_ID as int;
 
+/* Version 2 object-header framing geometry.  These are pure: they compute
+ * extents and read bytes, and set no global state.  A continuation chunk (OCHK)
+ * is its 4-byte signature, the message area, then a 4-byte checksum; the
+ * checksum covers everything before itself, signature included.  The initial
+ * chunk's checksum likewise covers the OHDR prefix and chunk 0.  The size an
+ * OCHK is given by its continuation message counts all 8 framing bytes.  */
+fun ochk_framing_bytes = uint<64>:
+{
+    return H5_FORMAT_OCHK_SIGNATURE_BYTES + H5_FORMAT_OCHK_CHECKSUM_BYTES;
+}
+
+/* Start of the message area of the OCHK at chunk_off.  */
+fun ochk_msg_start = (off64 chunk_off) off64:
+{
+    return chunk_off + H5_FORMAT_OCHK_SIGNATURE_BYTES#B;
+}
+
+/* Length of the message area of an OCHK of chunk_size bytes; 0 when the chunk
+ * is too small to hold its framing.  */
+fun ochk_msg_len = (uint<64> chunk_size) uint<64>:
+{
+    return chunk_size < ochk_framing_bytes() ? 0UL
+                                              : chunk_size - ochk_framing_bytes();
+}
+
+/* Length of the span an OCHK's checksum covers (all bytes before the checksum).  */
+fun ochk_checksum_span_len = (uint<64> chunk_size) uint<64>:
+{
+    return chunk_size - H5_FORMAT_OCHK_CHECKSUM_BYTES;
+}
+
+/* 1 when the OCHK at chunk_off, chunk_size bytes long, has a valid checksum.  */
+fun ochk_checksum_ok = (off64 chunk_off, uint<64> chunk_size) int:
+{
+    if (chunk_size < ochk_framing_bytes())
+        return 0;
+    var chk_off = chunk_off + ochk_checksum_span_len(chunk_size)#B;
+    return hdf5_metadata_checksum_valid(chunk_off, chk_off,
+                                        lookup3_u32_le(byte[4] @ chk_off));
+}
+
+/* 1 when the v2 object header at obj_off, whose chunk 0 ends at chunk0_end
+ * (the checksum offset), has a valid checksum.  */
+fun ohdr_v2_checksum_ok = (off64 obj_off, off64 chunk0_end) int:
+{
+    return hdf5_metadata_checksum_valid(obj_off, chunk0_end,
+                                        lookup3_u32_le(byte[4] @ chunk0_end));
+}
+
 fun is_v2_ohdr_at = (off64 off) int:
 {
     return (((byte @ off) == 'O')
@@ -579,6 +628,12 @@ fun msg_payload_offset_in_ohdr = (off64 obj_off, uint<8> wanted_type,
 
         chunk_size = bytes_to_u64_le(byte[chunk0_size_len] @ cur0);
         chunk_off = cur0 + chunk0_size_len#B;
+
+        if (!ohdr_v2_checksum_ok(obj_off, chunk_off + chunk_size#B)) {
+            printf("shared_msg_payload_offset: object header checksum mismatch at %v\n",
+                   obj_off / 1#B);
+            return SHARED_MSG_UNRESOLVED;
+        }
     } else {
         chunk_size = bytes_to_u64_le(byte[4] @ (obj_off + 8#B));
     }
@@ -642,10 +697,14 @@ fun msg_payload_offset_in_ohdr = (off64 obj_off, uint<8> wanted_type,
         qi = qi + 1;
 
         if (is_v2) {
-            /* Skip the 4-byte "OCHK" signature; the trailing 4 bytes are
-             * a checksum, not part of the message list. */
-            chunk_off = chunk_off + H5_FORMAT_OCHK_SIGNATURE_SIZE;
-            chunk_size = chunk_size - 4;
+            /* The signature and the trailing checksum are not messages. */
+            if (!ochk_checksum_ok(chunk_off, chunk_size)) {
+                printf("shared_msg_payload_offset: continuation chunk checksum mismatch at %v\n",
+                       chunk_off / 1#B);
+                return SHARED_MSG_UNRESOLVED;
+            }
+            chunk_size = ochk_msg_len(chunk_size);
+            chunk_off = ochk_msg_start(chunk_off);
         }
     }
 
@@ -2704,16 +2763,20 @@ fun get_cont_messages = (uint<8> version, int prefix_bytes, int crt_tracked) voi
             if (actual_sig != H5_FORMAT_OCHK_SIGNATURE) {
                 printf("ERROR: Signature mismatch at %v. Expected %v, got %v\n",
                         chunk.data'offset, H5_FORMAT_OCHK_SIGNATURE, actual_sig);
+                idx = idx + 1;
                 continue;
             }
             /* Success! */
             printf("Continuation signature verified: %v\n", actual_sig);
 
-            /* Account for checksum at the end */
-            true_sz -= 4;
+            if (!ochk_checksum_ok(chunk.data'offset, true_sz))
+                raise E_constraint;
+
+            /* The messages exclude both the signature and the checksum */
+            true_sz = ochk_msg_len(true_sz);
 
             /* Calculate the start of the actual message data */
-            kk = (chunk.data'offset) + H5_FORMAT_OCHK_SIGNATURE_SIZE;
+            kk = ochk_msg_start(chunk.data'offset);
         } else {
             /* Calculate the start of the actual message data */
             kk = (chunk.data'offset);
@@ -2820,7 +2883,8 @@ type oh_hdr =
                     return _gap_size;
                 }
 
-                byte[4] chksum;
+                byte[4] chksum: ohdr_v2_checksum_ok(signature'offset,
+                                                    chksum'offset);
 
                 method print_indented = (int depth) void:
                 {

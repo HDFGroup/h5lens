@@ -145,3 +145,11 @@ var H5O_SHARE_TYPE_UNSHARED = 0UB;
 var H5O_SHARE_TYPE_SOHM = 1UB;
 var H5O_SHARE_TYPE_COMMITTED = 2UB;
 var H5O_SHARE_TYPE_HERE = 3UB;
+
+/* Version 2 object-header framing, in bytes.  The OHDR prefix ends in the chunk
+   0 size and its chunk ends in a checksum; every OCHK continuation chunk is a
+   signature, the messages, then a checksum.  */
+var H5_FORMAT_OHDR_SIGNATURE_BYTES = 4UL;
+var H5_FORMAT_OHDR_CHECKSUM_BYTES = 4UL;
+var H5_FORMAT_OCHK_SIGNATURE_BYTES = 4UL;
+var H5_FORMAT_OCHK_CHECKSUM_BYTES = 4UL;

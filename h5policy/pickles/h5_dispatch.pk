@@ -703,7 +703,7 @@ fun h5policy_validate_msg_chunk = (int ios,
                                                        the message data, then a Jenkins checksum (4B) --
                                                        so it needs at least 8 bytes, and the message region
                                                        excludes both.  */
-                                                    if (cont_size < 8UL)
+                                                    if (cont_size < ochk_framing_bytes())
                                                         h5policy_emit_error("H5_CORRUPT_MESSAGE_OVERRUNS_CHUNK",
                                                                             "corrupt",
                                                                             cont_addr#B,
@@ -713,7 +713,7 @@ fun h5policy_validate_msg_chunk = (int ios,
                                                         {
                                                             var sig = h5policy_msg_bytes(ios, profile,
                                                                                          cont_addr#B,
-                                                                                         4UL);
+                                                                                         H5_FORMAT_OCHK_SIGNATURE_BYTES);
                                                             /* Recorded before the signature test, and regardless of
                                                                it: unlike the other checks this one reports and keeps
                                                                going, so the walk reads this chunk either way.  The
@@ -729,11 +729,11 @@ fun h5policy_validate_msg_chunk = (int ios,
                                                             var cont_chksum_bytes =
                                                                 h5policy_msg_bytes(ios, profile,
                                                                                    cont_addr#B,
-                                                                                   cont_size - 4UL);
+                                                                                   ochk_checksum_span_len(cont_size));
                                                             var cont_stored_chksum =
                                                                 lookup3_u32_le(h5policy_msg_bytes(ios, profile,
-                                                                                                  cont_addr#B + (cont_size - 4UL)#B,
-                                                                                                  4UL));
+                                                                                                  cont_addr#B + ochk_checksum_span_len(cont_size)#B,
+                                                                                                  H5_FORMAT_OCHK_CHECKSUM_BYTES));
                                                             if (lookup3_hashlittle(cont_chksum_bytes, 0)
                                                                 != cont_stored_chksum)
                                                                 h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM",
@@ -742,8 +742,8 @@ fun h5policy_validate_msg_chunk = (int ios,
                                                                                     object,
                                                                                     "v2 continuation chunk checksum mismatch");
 
-                                                            cont_msg_off = cont_addr#B + 4#B;
-                                                            cont_msg_size = cont_size - 8UL;
+                                                            cont_msg_off = ochk_msg_start(cont_addr#B);
+                                                            cont_msg_size = ochk_msg_len(cont_size);
                                                         }
                                                 }
 
