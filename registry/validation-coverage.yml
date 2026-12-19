@@ -1247,6 +1247,7 @@ records:
       - {id: chunk.child_address, finding: [H5_CORRUPT_CHUNK_INDEX_CHILD_ADDRESS, H5_CORRUPT_OFFSET_OUT_OF_FILE]}
       - {id: chunk.no_cycle, finding: H5_CORRUPT_CHUNK_INDEX_CYCLE}
       - {id: chunk.record_layout, finding: H5_CORRUPT_V2_BTREE_RECORD_LAYOUT}
+      - {id: chunk.filtered_size_width, finding: H5_CORRUPT_FILTERED_CHUNK_SIZE_WIDTH}
       - {id: chunk.record_size, finding: H5_CORRUPT_V2_BTREE_RECORD_SIZE}
       - {id: chunk.unlimited_dimension, finding: H5_CORRUPT_CHUNK_INDEX_WITHOUT_UNLIMITED_DIM}
       - {id: chunk.stored_size, finding: H5_CORRUPT_CHUNK_STORED_SIZE}

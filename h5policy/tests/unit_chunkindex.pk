@@ -43,7 +43,7 @@ fun expect_fa_extent = (string name, uint<64> nelmts, string message) int:
     h5policy_reset_findings;
     var ctx = h5policy_walk_fixed_array_chunks(ios, H5_FORENSIC,
                                                 h5policy_new_walk_context,
-                                                0UL, 0#B, "/data");
+                                                0UL, 0#B, "/data", 0UL, 0UL);
     close(ios);
     var n = h5policy_finding_codes'length;
     if (n == 1UL && h5policy_finding_codes[0] == "H5_CORRUPT_LENGTH_OVERFLOW"

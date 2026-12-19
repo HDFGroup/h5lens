@@ -231,6 +231,17 @@ findings:
     emitted_in: [h5policy/pickles/h5_chunkindex.pk]
     message: extensible-array client identifier is invalid
 
+  H5_CORRUPT_FILTERED_CHUNK_SIZE_WIDTH:
+    severity: corrupt
+    scope: aggregate_object
+    invariant: chunk.filtered_size_width
+    record: chunk_index
+    versions: [0]
+    shared: false
+    edge_type: chunk_index
+    emitted_in: [h5policy/pickles/h5_chunkindex.pk]
+    message: filtered chunk-size width disagrees with the layout version and chunk size
+
   H5_CORRUPT_EXTENSIBLE_ARRAY_GEOMETRY:
     severity: corrupt
     scope: aggregate_object

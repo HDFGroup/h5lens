@@ -434,6 +434,30 @@ fun h5policy_walk_chunk_btree = (int ios, H5PolicyProfile profile, H5WalkContext
 /* Validate the address-bearing part of each type-10/type-11 chunk record.
    Internal-node records are real chunks too, so this is used for every node,
    not only leaves. */
+/* Compare the filtered chunk-size field width implied by a raw record or
+   element size with the width libhdf5 derives from layout context (layout
+   version and unfiltered chunk bytes; see h5_filtered_chunk_size_width).
+   layout_version 0 means no layout context is available (standalone decode):
+   the implied width stays an inference and nothing is reported.  Returns 1
+   when the widths agree or cannot be compared.  */
+fun h5policy_check_filtered_size_width = (uint<64> layout_version,
+                                          uint<64> unfiltered_chunk_bytes,
+                                          uint<64> implied_width,
+                                          off64 loc, string object) int:
+{
+    if (layout_version == 0UL)
+        return 1;
+    var want = h5_filtered_chunk_size_width(
+        layout_version, unfiltered_chunk_bytes,
+        global_sizeof_lengths as uint<64>);
+    if (h5_filtered_chunk_size_width_agrees(want, implied_width) == 1UL)
+        return 1;
+    h5policy_emit_error("H5_CORRUPT_FILTERED_CHUNK_SIZE_WIDTH", "corrupt",
+                        loc, object,
+                        "filtered chunk-size width disagrees with the layout version and chunk size");
+    return 0;
+}
+
 fun h5policy_validate_v2_chunk_records = (int ios, H5PolicyProfile profile,
                                           uint<64> records_addr, uint<64> nrec,
                                           uint<64> record_type,
@@ -515,7 +539,8 @@ fun h5policy_walk_v2_btree_chunks = (int ios, H5PolicyProfile profile,
                                      H5WalkContext ctx, uint<64> hdr_addr,
                                      uint<64> chunk_rank,
                                      uint<64> chunk_byte_size,
-                                     off64 loc, string object) H5WalkContext:
+                                     off64 loc, string object,
+                                     uint<64> layout_version) H5WalkContext:
 {
     var o = global_sizeof_offsets as uint<64>;
     var el = global_sizeof_lengths as uint<64>;
@@ -614,6 +639,12 @@ fun h5policy_walk_v2_btree_chunks = (int ios, H5PolicyProfile profile,
                                 "v2 B-tree chunk record size does not match the dataset rank");
             return ctx;
         }
+
+    if (record_type == 11UL)
+        h5policy_check_filtered_size_width(
+            layout_version, chunk_byte_size,
+            record_size - o - 4UL - scaled_bytes,
+            hdr_addr#B + 10#B, object);
 
     /* Total record count == chunk count: enforce the resource budget. */
     ctx = h5policy_count_chunks(
@@ -714,7 +745,9 @@ fun h5policy_walk_v2_btree_chunks = (int ios, H5PolicyProfile profile,
    Paged data blocks use an initialization bitmap and per-page checksums. */
 fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5WalkContext ctx,
                                         uint<64> hdr_addr, off64 loc,
-                                        string object) H5WalkContext:
+                                        string object,
+                                        uint<64> layout_version,
+                                        uint<64> chunk_byte_size) H5WalkContext:
 {
     var o = global_sizeof_offsets as uint<64>;
     var el = global_sizeof_lengths as uint<64>;
@@ -763,6 +796,10 @@ fun h5policy_walk_fixed_array_chunks = (int ios, H5PolicyProfile profile, H5Walk
        elsewhere -- hence size_width 0 and the chunk_byte_size fallback below. */
     var fa_size_width = client_id == 1UL
                         ? h5_array_chunk_size_width(raw_elmt_size, o) : 0UL;
+    if (client_id == 1UL)
+        h5policy_check_filtered_size_width(
+            layout_version, chunk_byte_size, fa_size_width,
+            hdr_addr#B + 6#B, object);
     var page_bits = h5policy_msg_u64_at(ios, profile, hdr_addr#B + 7#B, 1UL);
     var nelmts = h5policy_msg_u64_at(ios, profile, hdr_addr#B + 8#B, el);
     var dblk_raw = h5policy_msg_bytes(ios, profile, hdr_addr#B + (8UL + el)#B, o);
@@ -1392,7 +1429,8 @@ fun h5policy_walk_ea_sblock = (int ios, H5PolicyProfile profile,
 fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
                                       H5WalkContext ctx, uint<64> hdr_addr,
                                       uint<64> chunk_byte_size,
-                                      off64 loc, string object) H5WalkContext:
+                                      off64 loc, string object,
+                                      uint<64> layout_version) H5WalkContext:
 {
     var o = global_sizeof_offsets as uint<64>;
     var el = global_sizeof_lengths as uint<64>;
@@ -1472,6 +1510,11 @@ fun h5policy_walk_ext_array_chunks = (int ios, H5PolicyProfile profile,
                                 "extensible-array header geometry is invalid");
             return ctx;
         }
+
+    if (client_id == 1UL)
+        h5policy_check_filtered_size_width(
+            layout_version, chunk_byte_size, raw_elmt_size - o - 4UL,
+            hdr_addr#B + 6#B, object);
 
     var nsblks = h5_ea_nsblks(max_nelmts_bits, data_blk_min_elmts);
     var iblk_nsblks = h5_ea_iblk_nsblks(sup_blk_min_data_ptrs);

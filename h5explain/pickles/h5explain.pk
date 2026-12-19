@@ -567,6 +567,12 @@ fun h5explain_prime_current = void:
                                - (global_sizeof_offsets as uint<16>)
                                - (global_sizeof_lengths as uint<16>)
                                - 4UH) / 8UH as uint<8>);
+            if (bt2.record_type == 11UB)
+                /* No layout message is in scope here, so the rank assumes the
+                   layout-v5 chunk-size width (sizeof_lengths).  A layout-v4
+                   file has a narrower field and a different rank.  */
+                printf("note: v2 B-tree type-11 rank %u8d is inferred without layout context (assumes chunk-size width = size of lengths)\n",
+                       global_bt2_ndims);
         } else if (h5explain_cur_kind == H5EX_KIND_FSHD) {
             /* Mapping the header sets the derived global_fshd_* widths. */
             var h = h5explain_map_fshd(h5explain_cur_off);

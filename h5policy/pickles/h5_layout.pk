@@ -494,7 +494,7 @@ fun h5policy_layout_chunked_v4_v5 = (int ios, H5PolicyProfile profile,
                                                             ? ndims4 - 1UL : 0UL,
                                                             chunk_byte_size,
                                                             payload_off + idx_addr_rel#B,
-                                                            object);
+                                                            object, version);
                     else if (idx_type == 3UL
                              && idx_addr4 != 0UL
                              && idx_addr4 != 0xffffffffffffffffUL)
@@ -504,7 +504,8 @@ fun h5policy_layout_chunked_v4_v5 = (int ios, H5PolicyProfile profile,
                         ctx = h5policy_walk_fixed_array_chunks(ios, profile, ctx,
                                                                idx_addr4,
                                                                payload_off + idx_addr_rel#B,
-                                                               object);
+                                                               object, version,
+                                                               chunk_byte_size);
                     else if (idx_type == 4UL
                              && idx_addr4 != 0UL
                              && idx_addr4 != 0xffffffffffffffffUL)
@@ -524,7 +525,7 @@ fun h5policy_layout_chunked_v4_v5 = (int ios, H5PolicyProfile profile,
                                                                  idx_addr4,
                                                                  chunk_byte_size,
                                                                  payload_off + idx_addr_rel#B,
-                                                                 object);
+                                                                 object, version);
                         }
                     else if (idx_type == 2UL)
                         {
