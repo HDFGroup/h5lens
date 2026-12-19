@@ -431,9 +431,10 @@ fun make_ohdr_member = (string path, byte[6] mapping,
     var message = [0x14UB] + multi_u64_le_bytes_n(msg_size as uint<64>, 2) + [0UB] + payload;
     var chunk0_size = message'length;
     var header = H5_FORMAT_OHDR_SIGNATURE + [2UB, 0UB] + [chunk0_size as uint<8>] + message;
+    var header_ck = header + hdf5_u32_le_bytes(lookup3_hashlittle(header, 0U));
 
     var ios = open_fresh(path);
-    byte[header'length] @ ios : 0#B = header;
+    byte[header_ck'length] @ ios : 0#B = header_ck;
     close(ios);
 }
 

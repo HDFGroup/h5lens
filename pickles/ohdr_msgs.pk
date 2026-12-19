@@ -2883,8 +2883,7 @@ type oh_hdr =
                     return _gap_size;
                 }
 
-                byte[4] chksum: ohdr_v2_checksum_ok(signature'offset,
-                                                    chksum'offset);
+                byte[4] chksum;
 
                 method print_indented = (int depth) void:
                 {
@@ -2960,6 +2959,13 @@ type oh_hdr =
                 prefix_bytes = (crt_order_tracked) ? (V2_PREFIX_BYTES + 2) : V2_PREFIX_BYTES;
                 msg_chunk = _ohdr.v2._msg_chunk.msg_chunk;
                 chunk_size = bytes_to_u64_le(_ohdr.v2.chunk0_size);
+
+                /* Checked here, not as a constraint on chksum: a mapping must
+                   still succeed on a header whose checksum is stale (the
+                   write-through tutorial edits a field and re-reads it).  */
+                if (!ohdr_v2_checksum_ok(_ohdr.v2.signature'offset,
+                                         _ohdr.v2.chksum'offset))
+                    raise E_constraint;
 
             } else {
                 version = _ohdr.v1.version;

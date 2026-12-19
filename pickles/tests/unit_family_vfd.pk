@@ -239,10 +239,11 @@ fun make_family_v2_member0 = (string path, uint<64> member_size) void:
     var message = [0x14UB] + le_bytes(msg_size as uint<64>, 2) + [0UB] + payload;
     var chunk0_size = message'length;
     var ohdr = H5_FORMAT_OHDR_SIGNATURE + [2UB, 0UB] + [chunk0_size as uint<8>] + message;
+    var ohdr_ck = ohdr + hdf5_u32_le_bytes(lookup3_hashlittle(ohdr, 0U));
 
     var ios = open_fresh(path);
     byte[sb'length] @ ios : 0#B = sb;
-    byte[ohdr'length] @ ios : ext_addr#B = ohdr;
+    byte[ohdr_ck'length] @ ios : ext_addr#B = ohdr_ck;
     close(ios);
 }
 
