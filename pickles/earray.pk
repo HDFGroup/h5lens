@@ -365,7 +365,7 @@ type ea_hdr = struct {
         printf("  [derived] ndblk_addrs=%u64d\n",       global_ea_ndblk_addrs);
         printf("  [derived] nsblk_addrs=%u64d\n",       global_ea_nsblk_addrs);
         printf("  [derived] dblk_page_nelmts=%u64d\n",  global_ea_dblk_page_nelmts);
-        printf("  [derived] chunk_size_len=%u8d\n",     global_ea_chunk_size_len);
+        printf("  [derived] chunk_size_len=%u8d (inferred from raw_elmt_size; no layout context)\n", global_ea_chunk_size_len);
         printf("}\n");
     }
 };

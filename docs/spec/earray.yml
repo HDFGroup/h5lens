@@ -117,7 +117,11 @@ types:
         desc: >-
           On-disk (filtered) size of the chunk in bytes
           (`global_ea_chunk_size_len` bytes =
-          `raw_elmt_size − sizeof_offsets − 4`).
+          `raw_elmt_size − sizeof_offsets − 4`). Width is layout-dependent: libhdf5 writes the size of lengths for
+          layout version 5 (the published tables name the size of offsets
+          instead; native writer measured, files are not changed to match) and
+          1 + the bytes needed for the unfiltered chunk size, at most 8, for
+          layout version 4 (`h5_filtered_chunk_size_width`).
       filter_mask:
         desc: "Filter pipeline skip mask. Bit i set means filter i was not applied to this chunk."
 

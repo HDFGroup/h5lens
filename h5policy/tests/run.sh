@@ -231,6 +231,11 @@ echo "== SNOD unequal-width entry layout =="
 snod_width_status=0
 python3 "$tests_dir/check_snod_unequal_widths.py" || snod_width_status=1
 
+# Filtered chunk-size width (O != L, layout v4 and v5, FA/EA/BT2); needs h5cc 2.x.
+echo "== filtered chunk-size width =="
+filtered_width_status=0
+python3 "$tests_dir/check_filtered_width.py" || filtered_width_status=1
+
 # Full expected-fixture canary matrix.  The versioned policy records which
 # activation violations are intentional regressions for the selected build;
 # coverage_gap and unexercised remain visible in the JSON artifact.
@@ -399,6 +404,7 @@ if [[ $unit_status -eq 0 && $message_status -eq 0 \
       && $dtype_depth_status -eq 0 \
       && $heap_write_status -eq 0 \
       && $snod_width_status -eq 0 \
+      && $filtered_width_status -eq 0 \
       && $mut_bt2_status -eq 0 \
       && $mut_fsm_status -eq 0 \
       && $mut_gcol_status -eq 0 \
@@ -411,5 +417,5 @@ if [[ $unit_status -eq 0 && $message_status -eq 0 \
     echo "ALL TESTS PASSED"
     exit 0
 fi
-echo "TESTS FAILED (unit=$unit_status messages=$message_status fsinfo=$fsinfo_status chunkindex=$chunkindex_status limits=$limits_status reached=$reached_status consumer=$consumer_status pathunit=$path_unit_status seam=$seam_status report=$report_status pathreport=$path_report_status corpus=$corpus_status diff=$diff_status probe=$probe_status dtypedepth=$dtype_depth_status heapwrite=$heap_write_status snodwidth=$snod_width_status matrix=$matrix_status cve=$cve_status cvecorpus=$cve_corpus_status mut=$mut_status mutheap=$mut_heap_status mutbt2=$mut_bt2_status mutfsm=$mut_fsm_status mutgcol=$mut_gcol_status trunc=$trunc_status lazy=$lazy_status seamcheck=$seam_check_status reproducibility=$reproducibility_status)"
+echo "TESTS FAILED (unit=$unit_status messages=$message_status fsinfo=$fsinfo_status chunkindex=$chunkindex_status limits=$limits_status reached=$reached_status consumer=$consumer_status pathunit=$path_unit_status seam=$seam_status report=$report_status pathreport=$path_report_status corpus=$corpus_status diff=$diff_status probe=$probe_status dtypedepth=$dtype_depth_status heapwrite=$heap_write_status snodwidth=$snod_width_status filteredwidth=$filtered_width_status matrix=$matrix_status cve=$cve_status cvecorpus=$cve_corpus_status mut=$mut_status mutheap=$mut_heap_status mutbt2=$mut_bt2_status mutfsm=$mut_fsm_status mutgcol=$mut_gcol_status trunc=$trunc_status lazy=$lazy_status seamcheck=$seam_check_status reproducibility=$reproducibility_status)"
 exit 1

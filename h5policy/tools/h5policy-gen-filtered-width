@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Generate and measure the filtered-chunk-size-width fixtures (issue #120).
+
+Writes, with libhdf5 itself (needs an h5cc for libhdf5 >= 2.0 on PATH), files
+whose size of offsets (4) differs from size of lengths (8), for layout v4 and
+v5 and for the fixed array, extensible array and v2 B-tree chunk indexes, all
+filtered, plus an unfiltered control.  Each file is then decoded from its raw
+bytes and the REGIME is asserted -- layout version, index type, filter present,
+O != L -- so a writer change fails here instead of producing fixtures that
+test nothing.  Prints the widths the writer actually produced.
+
+Usage: h5policy-gen-filtered-width [TARGET_DIR]   (default: h5policy/tests/valid)
+"""
+import os, struct, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "..", "tests", "gen_filtered_width.c")
+O, L = 4, 8
+CASES = [("v4", "v110", 4), ("v5", "latest", 5)]
+INDEXES = {"fa": (3, b"FAHD"), "ea": (4, b"EAHD"), "bt2": (5, b"BTHD")}
+
+
+def u(b, off, n):
+    return int.from_bytes(b[off:off + n], "little")
+
+
+def layout_info(b):
+    """(layout version, index type or None, chunk flags) of the one dataset."""
+    i = -1
+    while True:
+        i = b.find(b"OHDR", i + 1)
+        if i < 0:
+            raise SystemExit("no object header with a layout message")
+        if b[i + 4] != 2:
+            continue
+        flags = b[i + 5]
+        p = i + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+        szlen = 1 << (flags & 3)
+        size = u(b, p, szlen); p += szlen
+        end = p + size
+        while p + 4 <= end:
+            t, sz, mf = b[p], u(b, p + 1, 2), b[p + 3]
+            p += 4 + (2 if flags & 4 else 0)
+            if t == 8:
+                v = b[p]
+                if v >= 4:
+                    return v, b[p + 4], b[p + 2]   # ver, class(chunked=2) ..
+                return v, None, 0
+            p += sz
+
+
+def chunk_layout_index_type(b):
+    i = -1
+    while True:
+        i = b.find(b"OHDR", i + 1)
+        if b[i + 4] != 2:
+            continue
+        flags = b[i + 5]
+        p = i + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+        szlen = 1 << (flags & 3)
+        size = u(b, p, szlen); p += szlen
+        end = p + size
+        while p + 4 <= end:
+            t, sz = b[p], u(b, p + 1, 2)
+            p += 4 + (2 if flags & 4 else 0)
+            if t == 8:
+                # v4/v5: ver, class, flags, ndims, enc, dims..., index type
+                nd, enc = b[p + 3], b[p + 4]
+                return b[p], b[p + 5 + nd * enc]
+            p += sz
+
+
+def decode(path, index, filtered):
+    b = open(path, "rb").read()
+    assert b[:8] == b"\x89HDF\r\n\x1a\n" and b[8] == 3, "superblock v3 expected"
+    assert (b[9], b[10]) == (O, L), "size of offsets/lengths must be 4/8"
+    ver, idx_type = chunk_layout_index_type(b)
+    out = {"layout": ver, "index_type": idx_type}
+    want_t, sig = INDEXES[index]
+    assert idx_type == want_t, f"{path}: index type {idx_type}, wanted {want_t}"
+    h = b.find(sig)
+    assert h >= 0
+    recs = []  # (addr, size, mask, coords or None, offset)
+    if index in ("fa", "ea"):
+        client, rawsz = b[h + 5], b[h + 6]
+        assert client == (1 if filtered else 0), "client id does not match filter regime"
+        out["raw_elmt_size"] = rawsz
+        if filtered:
+            out["width"] = rawsz - O - 4
+        if index == "fa":
+            nelmts = u(b, h + 8, L)
+            db = u(b, h + 8 + L, O)
+            assert b[db:db + 4] == b"FADB"
+            p = db + 6 + O
+        else:
+            idx_blk = u(b, h + 12 + 6 * L, O)
+            assert b[idx_blk:idx_blk + 4] == b"EAIB"
+            nelmts = u(b, h + 12 + 5 * L, L)
+            idx_blk_elmts = b[h + 8]
+            p = idx_blk + 6 + O
+            nelmts = min(nelmts, idx_blk_elmts)
+        for k in range(nelmts):
+            a = u(b, p, O)
+            if a == 0xFFFFFFFF:
+                p += rawsz; continue
+            sz = u(b, p + O, out["width"]) if filtered else 24
+            mk = u(b, p + O + out["width"], 4) if filtered else 0
+            recs.append((a, sz, mk, None, p)); p += rawsz
+    else:
+        node, rsz = u(b, h + 6, 4), u(b, h + 10, 2)
+        root = u(b, h + 16, O); nrec = u(b, h + 16 + O, 2)
+        assert b[root:root + 4] == b"BTLF"
+        rtype = b[h + 5]
+        assert rtype == (11 if filtered else 10)
+        width = rsz - O - 4 - 2 * 8 if filtered else None
+        out["record_size"], out["width"] = rsz, width
+        p = root + 6
+        for k in range(nrec):
+            a = u(b, p, O); q = p + O
+            if filtered:
+                sz = u(b, q, width); mk = u(b, q + width, 4); q += width + 4
+            else:
+                sz, mk = 24, 0
+            co = [u(b, q + 8 * d, 8) for d in range(2)]
+            recs.append((a, sz, mk, co, p)); p += rsz
+    out["records"] = recs
+    return out, b
+
+
+def main():
+    target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "tests", "valid")
+    os.makedirs(target, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = os.path.join(tmp, "gen")
+        subprocess.run(["h5cc", "-o", exe, SRC], check=True)
+        ver = subprocess.run(["h5cc", "-showconfig"], capture_output=True, text=True).stdout
+        assert "HDF5 Version: 2." in ver, "an HDF5 2.x writer is required for layout v5"
+        jobs = [(f"filtered_width_{vn}_{ix}", lb, ix, 1, lv) for vn, lb, lv in CASES for ix in INDEXES]
+        # libhdf5 2.x writes layout v4 for an unfiltered chunked dataset even at "latest"
+        jobs.append(("filtered_width_unfiltered_control", "latest", "bt2", 0, 4))
+        for name, lb, ix, filt, lv in jobs:
+            path = os.path.join(target, name + ".h5")
+            subprocess.run([exe, path, str(filt), ix, lb], check=True)
+            info, b = decode(path, ix, bool(filt))
+            assert info["layout"] == lv, f"{name}: layout {info['layout']} != {lv}"
+            assert O != L
+            recs = info["records"]
+            assert len(recs) == 4, f"{name}: {len(recs)} chunk records, wanted 4"
+            for a, sz, mk, co, off in recs:
+                assert 0 < a < len(b) and a + sz <= len(b), f"{name}: chunk outside file"
+                assert mk == 0, f"{name}: filter mask {mk}"
+                if not filt:
+                    assert sz == 24
+            if ix == "bt2":
+                rsz = info["record_size"]
+                assert [r[4] for r in recs] == [recs[0][4] + k * rsz for k in range(4)], "next-record offsets"
+                assert sorted(tuple(r[3]) for r in recs) == [(0, 0), (0, 1), (1, 0), (1, 1)], "coordinates (scaled)"
+            print(f"{name}: layout v{info['layout']} index {ix} filtered={filt} O={O} L={L} "
+                  f"width={info.get('width')} sizes={[r[1] for r in recs]}")
+
+
+if __name__ == "__main__":
+    main()

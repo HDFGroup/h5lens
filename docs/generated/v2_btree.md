@@ -331,7 +331,7 @@ Record type 11 — filtered dataset chunk address. Like type 10 but includes the
 | Field | Pickle identifier | Description |
 |-------|-------------------|-------------|
 | Chunk Address Raw | `chunk_addr_raw` | File address of the filtered chunk data payload (`sizeof_offsets` bytes). |
-| Chunk Size Raw | `chunk_size_raw` | On-disk filtered chunk size, `global_bt2_chunk_size_len` bytes. |
+| Chunk Size Raw | `chunk_size_raw` | On-disk filtered chunk size, `global_bt2_chunk_size_len` bytes. Width is layout-dependent: libhdf5 writes the size of lengths for layout version 5 (the published tables name the size of offsets instead; native writer measured, files are not changed to match) and 1 + the bytes needed for the unfiltered chunk size, at most 8, for layout version 4 (`h5_filtered_chunk_size_width`). |
 | Filter Mask | `filter_mask` | Filter pipeline skip mask for this chunk. |
 | Scaled Offsets | `scaled_offsets` | Array of `global_bt2_ndims` uint64 scaled chunk position values for real dataset dimensions only. |
 

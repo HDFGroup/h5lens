@@ -194,5 +194,5 @@ One element for a filtered chunk (client ID 1). Stores the chunk address, its on
 | Field | Pickle identifier | Description |
 |-------|-------------------|-------------|
 | Address Raw | `addr_raw` | File address of the filtered chunk data (`sizeof_offsets` bytes). |
-| Chunk Size Raw | `chunk_size_raw` | On-disk (filtered) size of the chunk in bytes (`global_fa_chunk_size_len` bytes = `raw_elmt_size − sizeof_offsets − 4`). |
+| Chunk Size Raw | `chunk_size_raw` | On-disk (filtered) size of the chunk in bytes (`global_fa_chunk_size_len` bytes = `raw_elmt_size − sizeof_offsets − 4`). Width is layout-dependent: libhdf5 writes the size of lengths for layout version 5 (the published tables name the size of offsets instead; native writer measured, files are not changed to match) and 1 + the bytes needed for the unfiltered chunk size, at most 8, for layout version 4 (`h5_filtered_chunk_size_width`). |
 | Filter Mask | `filter_mask` | Filter pipeline skip mask. Bit i set means filter i was not applied to this chunk. |

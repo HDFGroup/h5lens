@@ -301,7 +301,12 @@ types:
       chunk_addr_raw:
         desc: "File address of the filtered chunk data payload (`sizeof_offsets` bytes)."
       chunk_size_raw:
-        desc: "On-disk filtered chunk size, `global_bt2_chunk_size_len` bytes."
+        desc: >-
+          On-disk filtered chunk size, `global_bt2_chunk_size_len` bytes. Width is layout-dependent: libhdf5 writes the size of lengths for
+          layout version 5 (the published tables name the size of offsets
+          instead; native writer measured, files are not changed to match) and
+          1 + the bytes needed for the unfiltered chunk size, at most 8, for
+          layout version 4 (`h5_filtered_chunk_size_width`).
       filter_mask:
         desc: "Filter pipeline skip mask for this chunk."
       scaled_offsets:

@@ -194,7 +194,7 @@ type fa_hdr = struct {
         printf("  chksum=%u32d\n",                 chksum);
         printf("  [derived] npages=%u64d\n",          global_fa_npages);
         printf("  [derived] dblk_page_nelmts=%u64d\n",global_fa_dblk_page_nelmts);
-        printf("  [derived] chunk_size_len=%v\n",    global_fa_chunk_size_len);
+        printf("  [derived] chunk_size_len=%v (inferred from raw_elmt_size; no layout context)\n", global_fa_chunk_size_len);
         printf("}\n");
     }
 };

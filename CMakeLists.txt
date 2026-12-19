@@ -590,6 +590,15 @@ if(POKE_EXECUTABLE AND H5POLICY_H5PY_RC EQUAL 0)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
     set_tests_properties(h5policy_snod_unequal_widths_regression PROPERTIES TIMEOUT 120)
+    # Issue #120: libhdf5-written (O=4, L=8) filtered chunk indexes, layout v4
+    # and v5; skipped without an h5cc for libhdf5 2.x.
+    add_test(
+        NAME h5policy_filtered_width_regression
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/check_filtered_width.py"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(h5policy_filtered_width_regression PROPERTIES TIMEOUT 300)
     # Creates temporary h5py files and checks strict-UTF-8 JSON and
     # utf-8-percent-v1 path round-tripping through h5policy.
     add_test(
