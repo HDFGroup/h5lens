@@ -91,6 +91,9 @@ controlled outcome; a change that alters any decision is surfaced for review.
 - `unit_fsinfo.pk` — file-space-info message validation and version checks.
 - `unit_chunkindex.pk` — fixed-array data-block size arithmetic, including the
   wrap past the prefix and single emission of the overflow finding.
+- `../../pickles/tests/unit_dspace_enc.pk` — serialized dataspace-selection sizing
+  shared by `dspace_enc.pk` and `h5policy_selection_size`, including the walk
+  operations charged per selection.
 - `unit_reached.pk` — reached-structure accounting and completeness checks.
 - `unit_seam.pk` — direct in-process analysis seam checks.
 - `_check.py` — shared report and expectation assertions used by the corpus
@@ -139,7 +142,7 @@ then runs every gate in one pass:
 |---|---|
 | corpus generation | every fixture referenced by the tracked expectations is created before consistency checks inspect it |
 | registry consistency | the cross-file constraints, including that the manifest's claim about libhdf5 matches what was measured |
-| unit checks | datatype, message, file-space-info, chunk-index, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
+| unit checks | datatype, message, file-space-info, chunk-index, dataspace-selection sizing, profile limits, reachability, consumer API, byte-path serializer, `h5policy_analyze` seam, timeout report |
 | byte-path JSON report | arbitrary-byte host and HDF5 paths produce strict UTF-8 JSON and round-trip through `utf-8-percent-v1` |
 | corpus cases | every `expected/*.yml`: decision, exit code, required findings, evidence locations, forbidden outcomes |
 | differential | h5policy's parse against libhdf5 via h5py / h5dump / h5debug |
