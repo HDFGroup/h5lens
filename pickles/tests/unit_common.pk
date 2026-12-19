@@ -1,0 +1,80 @@
+/* Width-limit regressions for common.pk's checked wide-field classifier. */
+load "common.pk";
+
+var failures = 0;
+fun expect_common = (string name, int cond) void:
+{
+    if (cond)
+        printf("PASS %s\n", name);
+    else {
+        printf("FAIL %s\n", name);
+        failures = failures + 1;
+    }
+}
+
+/* Unequal ordinary widths: offsets 4, lengths 8. */
+expect_common("offsets4_lengths8_accepted",
+              set_global_sizeof_offsets(4UB) && set_global_sizeof_lengths(8UB)
+              && global_sizeof_offsets == 4UB && global_sizeof_lengths == 8UB);
+expect_common("width3_rejected_state_unchanged",
+              !set_global_sizeof_offsets(3UB) && global_sizeof_offsets == 4UB);
+expect_common("narrow_value_representable",
+              hdf5_wide_class_at([1UB, 2UB, 3UB, 4UB], 0UL, 4UL) == H5_WIDE_REPRESENTABLE
+              && bytes_to_u64_le_at([1UB, 2UB, 3UB, 4UB], 0UL, 4UL) == 0x04030201UL);
+expect_common("narrow_all_ones_is_undef",
+              hdf5_wide_class_at([255UB, 255UB, 255UB, 255UB], 0UL, 4UL) == H5_WIDE_UNDEF);
+
+var z16 = [5UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+           0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB];
+var h16 = [5UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB,
+           0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 0UB, 1UB];
+var f16 = [255UB, 255UB, 255UB, 255UB, 255UB, 255UB, 255UB, 255UB,
+           255UB, 255UB, 255UB, 255UB, 255UB, 255UB, 255UB, 255UB];
+expect_common("w16_zero_high_representable",
+              hdf5_wide_class_at(z16, 0UL, 16UL) == H5_WIDE_REPRESENTABLE
+              && bytes_to_u64_le_at(z16, 0UL, 16UL) == 5UL);
+expect_common("w16_high_byte_unrepresentable",
+              hdf5_wide_class_at(h16, 0UL, 16UL) == H5_WIDE_UNREPRESENTABLE);
+expect_common("w16_all_ones_undef", hdf5_wide_class_at(f16, 0UL, 16UL) == H5_WIDE_UNDEF);
+expect_common("w16_low_ones_high_zero_is_value_not_undef",
+              hdf5_wide_class_at([255UB,255UB,255UB,255UB,255UB,255UB,255UB,255UB,
+                                  0UB,0UB,0UB,0UB,0UB,0UB,0UB,0UB], 0UL, 16UL)
+              == H5_WIDE_REPRESENTABLE);
+expect_common("w16_low_zero_high_ones_unrepresentable",
+              hdf5_wide_class_at([0UB,0UB,0UB,0UB,0UB,0UB,0UB,0UB,
+                                  255UB,255UB,255UB,255UB,255UB,255UB,255UB,255UB],
+                                 0UL, 16UL) == H5_WIDE_UNREPRESENTABLE);
+
+var z32 = byte[32]();
+var h32 = byte[32]();
+var f32 = byte[32]();
+var i = 0UL;
+while (i < 32UL) { f32[i] = 255UB; i = i + 1UL; }
+z32[0] = 9UB;
+h32[0] = 9UB;
+h32[31] = 128UB;
+expect_common("w32_zero_high_representable",
+              hdf5_wide_class_at(z32, 0UL, 32UL) == H5_WIDE_REPRESENTABLE);
+expect_common("w32_high_byte_unrepresentable",
+              hdf5_wide_class_at(h32, 0UL, 32UL) == H5_WIDE_UNREPRESENTABLE);
+expect_common("w32_all_ones_undef", hdf5_wide_class_at(f32, 0UL, 32UL) == H5_WIDE_UNDEF);
+h32[8] = 1UB;
+h32[31] = 0UB;
+expect_common("w32_first_high_byte_unrepresentable",
+              hdf5_wide_class_at(h32, 0UL, 32UL) == H5_WIDE_UNREPRESENTABLE);
+
+/* Offset-based reads and bounds. */
+expect_common("field_at_nonzero_offset",
+              hdf5_wide_class_at([7UB, 7UB] + z16, 2UL, 16UL) == H5_WIDE_REPRESENTABLE
+              && hdf5_wide_class_at([7UB, 7UB] + h16, 2UL, 16UL) == H5_WIDE_UNREPRESENTABLE);
+expect_common("field_past_end_unrepresentable",
+              hdf5_wide_class_at(z16, 1UL, 16UL) == H5_WIDE_UNREPRESENTABLE
+              && hdf5_wide_class_at(z16, 0UL, 0UL) == H5_WIDE_UNREPRESENTABLE);
+expect_common("bytes_to_off_wide_high_is_sentinel",
+              bytes_to_off(h16) == 0xffffffffffffffffUL#B);
+
+if (failures != 0) {
+    printf("UNIT COMMON: %i32d failure(s)\n", failures);
+    exit(1);
+}
+printf("UNIT COMMON: all passed\n");

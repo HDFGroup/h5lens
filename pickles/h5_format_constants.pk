@@ -145,3 +145,8 @@ var H5O_SHARE_TYPE_UNSHARED = 0UB;
 var H5O_SHARE_TYPE_SOHM = 1UB;
 var H5O_SHARE_TYPE_COMMITTED = 2UB;
 var H5O_SHARE_TYPE_HERE = 3UB;
+
+/* hdf5_wide_class_at() results (common.pk).  */
+var H5_WIDE_REPRESENTABLE = 0;
+var H5_WIDE_UNDEF = 1;
+var H5_WIDE_UNREPRESENTABLE = 2;

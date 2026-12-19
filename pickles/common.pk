@@ -36,7 +36,19 @@ var global_sizeof_lengths = 0 as uint<8>;
 
 /* H5F__superblock_prefix_decode accepts only these address/length widths.
  * Keeping the check at the setter prevents a malformed superblock from
- * turning a later variable-width field into an arbitrary-size map. */
+ * turning a later variable-width field into an arbitrary-size map.
+ *
+ * Supported width combinations.  Two widths are in play and they differ:
+ *   - wire width: the stored size of an address (sizeof_offsets) or length
+ *     (sizeof_lengths) field.  Each is independently 2, 4, 8, 16 or 32, so
+ *     unequal pairs such as offsets 4 / lengths 8 are ordinary.
+ *   - seek width: the range this layer can dereference or compare, which is
+ *     uint64 (poke offsets, `#B` mappings, the declared EOF).
+ * A field of 8 bytes or fewer always fits.  A 16- or 32-byte field is
+ * supported only when bytes 8.. are zero (hdf5_bytes_fit_u64), or when it is
+ * the all-ones undefined sentinel (is_undef_bytes).  Anything else is
+ * nonrepresentable and must be reported as unsupported, never truncated;
+ * hdf5_wide_class_at() classifies a field without touching global state. */
 fun hdf5_field_width_valid = (uint<8> sz) int:
 {
     return (sz == 2UB || sz == 4UB || sz == 8UB || sz == 16UB || sz == 32UB);
@@ -129,7 +141,11 @@ fun is_undef_bytes = (byte[] raw) int:
     return 1;
 };
 
-/* A uint<64> accumulator cannot represent more than 8 little-endian bytes, and
+/* Truncating decoder: bytes beyond the first 8 are NOT examined.  Use
+ * hdf5_wide_class_at() before calling this on a field that may be wider.
+ * (Kept unchanged so the many callers with widths <= 8 behave as before.)
+ *
+ * A uint<64> accumulator cannot represent more than 8 little-endian bytes, and
  * `<<.` throws "out of bounds" once the shift count reaches 64 -- so `n` is
  * capped at 8 rather than trusted.  This matters beyond defense in depth: a
  * union's non-matching alternative can still have its fields read (e.g. under
@@ -147,6 +163,35 @@ fun bytes_to_u64_le_at = (byte[] raw, uint<64> off, uint<64> n) uint<64>:
         i   = i + 1UL;
     }
     return acc;
+}
+
+/* Checked classification of the n-byte little-endian field at raw[off..).
+ * Pure: changes no global state and raises nothing.  Returns
+ *   H5_WIDE_REPRESENTABLE  value fits uint64 (bytes 8.. are zero); decode it
+ *                          with bytes_to_u64_le_at()
+ *   H5_WIDE_UNDEF          every byte is 0xFF, the full-width undefined
+ *                          address/length sentinel (any width)
+ *   H5_WIDE_UNREPRESENTABLE  a nonzero byte at index >= 8 in a field that is
+ *                          not the sentinel, or the field is empty or runs
+ *                          past the end of raw
+ * bytes_to_u64_le_at() itself keeps truncating to 8 bytes, so callers that
+ * can see a field wider than 8 bytes must consult this first. */
+fun hdf5_wide_class_at = (byte[] raw, uint<64> off, uint<64> n) int:
+{
+    if (n == 0UL || off > raw'length as uint<64>
+        || n > (raw'length as uint<64>) - off)
+        return H5_WIDE_UNREPRESENTABLE;
+    var all_ones = 1;
+    var high_set = 0;
+    var i = 0UL;
+    while (i < n) {
+        var b = raw[off + i];
+        if (b != 0xFFUB) all_ones = 0;
+        if (i >= 8UL && b != 0UB) high_set = 1;
+        i = i + 1UL;
+    }
+    if (all_ones) return H5_WIDE_UNDEF;
+    return high_set ? H5_WIDE_UNREPRESENTABLE : H5_WIDE_REPRESENTABLE;
 }
 
 /* Decodes the entire array as one little-endian value (shorthand for

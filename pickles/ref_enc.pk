@@ -213,6 +213,12 @@ fun rf_enc_print_token = (byte[] blob, uint<64> off, int is_external) uint<64>:
         return 0UL;
     }
 
+    if (token_size > 8UL
+        && hdf5_wide_class_at(blob, off + 1UL, token_size) == H5_WIDE_UNREPRESENTABLE) {
+        printf("  [unsupported: token_size=%u64d value exceeds 64 bits]\n", token_size);
+        return 0UL;
+    }
+
     var raw_addr   = bytes_to_u64_le_at(blob, off + 1UL, token_size);
     var addr       = is_external ? raw_addr : hdf5_addr_to_file_u64(raw_addr);
     global_ref_enc_last_token_addr = addr;

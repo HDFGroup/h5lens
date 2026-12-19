@@ -91,7 +91,7 @@ Layout for superblock versions 0 and 1. Version 1 extends version 0 by adding th
 | Root Symbol Table Version | `root_stab_vers` | Version of the root group symbol table entry format. Must be 0. |
 | Reserved | `res1` | Reserved. Must be zero. |
 | Shared Header Version | `shared_hdr_vers` | Version of the shared object header message format. Must be 0. |
-| Size of Offsets | `sizeof_offsets` | Size in bytes of file addresses (offsets). Typical value: 8. Valid values are 2, 4, 8, 16, and 32; other widths are rejected before they can control later variable-width maps. Sets the global `sizeof_offsets` used by all subsequent address fields. |
+| Size of Offsets | `sizeof_offsets` | Size in bytes of file addresses (offsets). Typical value: 8. Valid values are 2, 4, 8, 16, and 32; other widths are rejected before they can control later variable-width maps. The two widths are independent (offsets 4 with lengths 8 is ordinary). Values are decoded into 64 bits, so a 16- or 32-byte field is supported only when its bytes above the eighth are zero or when it is the all-ones undefined sentinel; any other value is nonrepresentable and reported as unsupported rather than truncated. Sets the global `sizeof_offsets` used by all subsequent address fields. |
 | Size of Lengths | `sizeof_lengths` | Size in bytes of file lengths. Typical value: 8. Sets the global `sizeof_lengths` used by all length fields. Valid values are 2, 4, 8, 16, and 32. |
 | Reserved | `res2` | Reserved. Must be zero. |
 | Symbol Table Leaf K | `stab_leaf_k` | Half the rank of leaf nodes in the version 1 group B-tree. Must be greater than zero.  The maximum number of entries in a leaf node is `2 * stab_leaf_k`. |

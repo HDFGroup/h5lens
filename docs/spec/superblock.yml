@@ -92,6 +92,12 @@ types:
               Size in bytes of file addresses (offsets). Typical value: 8.
               Valid values are 2, 4, 8, 16, and 32; other widths are
               rejected before they can control later variable-width maps.
+              The two widths are independent (offsets 4 with lengths 8 is
+              ordinary). Values are decoded into 64 bits, so a 16- or
+              32-byte field is supported only when its bytes above the
+              eighth are zero or when it is the all-ones undefined
+              sentinel; any other value is nonrepresentable and reported
+              as unsupported rather than truncated.
               Sets the global `sizeof_offsets` used by all subsequent
               address fields.
           sizeof_lengths:

@@ -119,6 +119,17 @@ print_ref_enc_revised(1120#B);
 expect_ref("internal_attr_token_is_rebased",
            global_ref_enc_last_token_addr == 612UL);
 
+/* A 16-byte token with a nonzero high byte is reported, not truncated. */
+global_ref_enc_last_token_addr = 0UL;
+expect_ref("wide_token_high_bytes_rejected",
+           rf_enc_print_token([16UB, 1UB,0UB,0UB,0UB,0UB,0UB,0UB,0UB,
+                               0UB,0UB,0UB,0UB,0UB,0UB,0UB,1UB], 0UL, 1) == 0UL
+           && global_ref_enc_last_token_addr == 0UL);
+expect_ref("wide_token_zero_high_bytes_accepted",
+           rf_enc_print_token([16UB, 7UB,0UB,0UB,0UB,0UB,0UB,0UB,0UB,
+                               0UB,0UB,0UB,0UB,0UB,0UB,0UB,0UB], 0UL, 1) == 17UL
+           && global_ref_enc_last_token_addr == 7UL);
+
 close(ios);
 if (failures != 0) {
     printf("UNIT REF ENC: %i32d failure(s)\n", failures);
