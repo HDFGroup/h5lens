@@ -548,6 +548,10 @@ if(POKE_EXECUTABLE AND H5POLICY_H5PY_RC EQUAL 0)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/test_sparse_arrays.py" "${POKE_EXECUTABLE}")
     set_tests_properties(pickle_sparse_arrays PROPERTIES TIMEOUT 240
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles")
+    add_test(NAME pickle_fheap_checksums
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/test_fheap_checksums.py" "${POKE_EXECUTABLE}")
+    set_tests_properties(pickle_fheap_checksums PROPERTIES TIMEOUT 120
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles")
     add_test(
         NAME h5policy_regression
         COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/h5policy/tests/run.sh"

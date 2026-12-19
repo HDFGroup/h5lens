@@ -1,0 +1,55 @@
+/* Fractal heap checksum checks against bytes written by libhdf5.  Driven by
+ * test_fheap_checksums.py, which sets the heap_* variables with -c. */
+load "common.pk";
+load "fheap.pk";
+
+set_global_sizeof_offsets(8UB);
+set_global_sizeof_lengths(8UB);
+var ios = open("heap.h5");
+
+fun blk = (uint<64> off, uint<64> len) byte[]:
+{
+    return byte[len] @ ios : off#B;
+}
+
+/* Prints "name=<verdict>" lines; the caller compares them with the byte it
+ * damaged.  0 = not checked, 1 = matches, 2 = mismatch (fheap.pk). */
+fun map_ok = (string what, uint<64> kind) void:
+{
+    var ok = 1;
+    try {
+        if (kind == 0UL) { var h = fheap_hdr @ ios : heap_hdr#B; }
+        else if (kind == 1UL) { var i = fheap_iblock @ ios : heap_iblock#B; }
+        else { var d = fheap_dblock @ ios : heap_dblock#B; }
+    } catch if E_constraint { ok = 0; }
+    printf("map_%s=%i32d\n", what, ok);
+}
+
+/* The header mapping must run first: it sets the geometry globals. */
+map_ok("hdr", 0UL);
+set_frhp_dblock(heap_dblock_size);
+if (heap_nrows > 0UL) {
+    set_frhp_iblock(heap_nrows);
+    map_ok("iblock", 1UL);
+}
+map_ok("dblock", 2UL);
+
+var span = frhp_hdr_checksum_span(heap_filter_len);
+printf("status_hdr=%i32d\n", frhp_trailing_checksum_status(blk(heap_hdr, span + 4UL)));
+var ispan = frhp_iblock_checksum_span(heap_nrows, heap_table_width, heap_start,
+                                      heap_max_direct, heap_off_size, heap_filter_len);
+if (heap_nrows > 0UL)
+    printf("status_iblock=%i32d\n", frhp_trailing_checksum_status(blk(heap_iblock, ispan + 4UL)));
+printf("status_dblock=%i32d\n",
+       frhp_dblock_checksum_status(blk(heap_dblock, heap_dblock_size), heap_off_size,
+                                   heap_checksum_dblocks));
+/* A heap that does not checksum its direct blocks, or a block whose bytes
+ * are unavailable, must report "not checked", never "matches". */
+printf("status_dblock_unflagged=%i32d\n",
+       frhp_dblock_checksum_status(blk(heap_dblock, heap_dblock_size), heap_off_size, 0UB));
+printf("status_dblock_unavailable=%i32d\n",
+       frhp_dblock_checksum_status(byte[0](), heap_off_size, 1UB));
+printf("status_trailing_unavailable=%i32d\n", frhp_trailing_checksum_status(byte[0]()));
+printf("hdr_span=%u64d\n", span);
+printf("iblock_span=%u64d\n", ispan);
+printf("hdr_span_filtered=%u64d\n", frhp_hdr_checksum_span(7UL));

@@ -582,16 +582,11 @@ fun h5policy_dense_verify_trailing_checksum = (int ios, H5PolicyProfile profile,
 fun h5policy_frhp_header_size = (uint<64> filter_len, off64 loc,
                                  string object) uint<64>:
 {
-    var o = global_sizeof_offsets as uint<64>;
-    var el = global_sizeof_lengths as uint<64>;
-    var body = 14UL + (2UL * o) + (10UL * el) + (8UL + (2UL * el) + o);
-    if (filter_len != 0UL)
-        body = h5policy_checked_add_u64(body, el + 4UL + filter_len,
-                                        0xffffffffffffffffUL,
-                                        "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
-                                        loc, object,
-                                        "fractal heap header size overflow");
-    return h5policy_checked_add_u64(body, 4UL, 0xffffffffffffffffUL,
+    /* The span itself is format knowledge and lives in fheap.pk; the ticks
+       keep the walk-operation accounting of the former inline checked adds.  */
+    h5policy_walk_tick(filter_len != 0UL ? 2UL : 1UL);
+    return h5policy_checked_add_u64(frhp_hdr_checksum_span(filter_len), 4UL,
+                                    0xffffffffffffffffUL,
                                     "H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
                                     loc, object,
                                     "fractal heap header checksum size overflow");
@@ -727,39 +722,19 @@ fun h5policy_frhp_iblock_size = (uint<64> nrows, uint<64> table_width,
                                  uint<64> off_size, uint<64> filter_len,
                                  off64 loc, string object) uint<64>:
 {
-    var o = global_sizeof_offsets as uint<64>;
-    var el = global_sizeof_lengths as uint<64>;
-    var max_direct_rows = log2_pow2(max_direct_size)
-                          - log2_pow2(start_size) + 2UL;
-    var ndir = nrows <= max_direct_rows
-               ? nrows * table_width
-               : max_direct_rows * table_width;
-    var nindir = nrows > max_direct_rows
-                 ? (nrows - max_direct_rows) * table_width
-                 : 0UL;
-    var dir_entry_size = filter_len == 0UL ? o : o + el + 4UL;
-    var prefix = 5UL + o + off_size;
-    var dir_bytes = h5policy_checked_mul_u64(ndir, dir_entry_size,
-                                             0xffffffffffffffffUL,
-                                             "H5_CORRUPT_LENGTH_OVERFLOW",
-                                             "corrupt", loc, object,
-                                             "fractal heap indirect block size overflow");
-    var indir_bytes = h5policy_checked_mul_u64(nindir, o,
-                                               0xffffffffffffffffUL,
-                                               "H5_CORRUPT_LENGTH_OVERFLOW",
-                                               "corrupt", loc, object,
-                                               "fractal heap indirect block size overflow");
-    var total = h5policy_checked_add_u64(prefix, dir_bytes,
-                                         0xffffffffffffffffUL,
-                                         "H5_CORRUPT_LENGTH_OVERFLOW",
-                                         "corrupt", loc, object,
-                                         "fractal heap indirect block size overflow");
-    total = h5policy_checked_add_u64(total, indir_bytes,
-                                     0xffffffffffffffffUL,
-                                     "H5_CORRUPT_LENGTH_OVERFLOW",
-                                     "corrupt", loc, object,
-                                     "fractal heap indirect block size overflow");
-    return h5policy_checked_add_u64(total, 4UL, 0xffffffffffffffffUL,
+    /* Span arithmetic is in fheap.pk; the ticks keep the walk-operation
+       accounting of the former inline checked multiplies and adds.  */
+    h5policy_walk_tick(5UL);
+    var span = frhp_iblock_checksum_span(nrows, table_width, start_size,
+                                         max_direct_size, off_size, filter_len);
+    if (span == 0xffffffffffffffffUL)
+        {
+            h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt", loc,
+                                object,
+                                "fractal heap indirect block size overflow");
+            return span;
+        }
+    return h5policy_checked_add_u64(span, 4UL, 0xffffffffffffffffUL,
                                     "H5_CORRUPT_LENGTH_OVERFLOW",
                                     "corrupt", loc, object,
                                     "fractal heap indirect block checksum size overflow");
@@ -930,8 +905,7 @@ fun h5policy_verify_frhp_dblock = (int ios, H5PolicyProfile profile,
     if (checksum_dblocks == 0UB || !h5policy_dense_mark_checksummed(dblock_addr))
         return 1;
 
-    var o = global_sizeof_offsets as uint<64>;
-    var checksum_rel = 5UL + o + off_size;
+    var checksum_rel = frhp_dblock_checksum_rel(off_size);
     if (block_size < checksum_rel + 4UL)
         {
             h5policy_emit_error("H5_CORRUPT_LENGTH_OVERFLOW", "corrupt",
@@ -945,11 +919,9 @@ fun h5policy_verify_frhp_dblock = (int ios, H5PolicyProfile profile,
     var after = h5policy_msg_bytes(ios, profile,
                                    dblock_addr#B + (checksum_rel + 4UL)#B,
                                    after_len);
-    var stored = lookup3_u32_le(h5policy_msg_bytes(ios, profile,
-                                                   dblock_addr#B + checksum_rel#B,
-                                                   4UL));
-    var checksum_bytes = before + [0UB, 0UB, 0UB, 0UB] + after;
-    if (lookup3_hashlittle(checksum_bytes, 0) != stored)
+    var stored_raw = h5policy_msg_bytes(ios, profile,
+                                        dblock_addr#B + checksum_rel#B, 4UL);
+    if (!frhp_dblock_checksum_valid(before, stored_raw, after))
         h5policy_emit_error("H5_CORRUPT_BAD_CHECKSUM", "corrupt",
                             dblock_addr#B, object,
                             "fractal heap direct block checksum mismatch");

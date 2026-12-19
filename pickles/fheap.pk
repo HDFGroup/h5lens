@@ -237,6 +237,159 @@ type frhp_iblock_dir_entry = union {
 };
 
 /* ----------------------------------------------------------------------- *
+ * Metadata checksum spans and verification
+ *
+ * Three different operations (H5HFcache.c):
+ *   - FRHP header and FHIB indirect block: a TRAILING lookup3 over every
+ *     byte before the 4-byte checksum.  The header span includes the optional
+ *     I/O filter information.
+ *   - FHDB direct block: the checksum sits in the block PREFIX, only when the
+ *     header's checksum-direct-blocks flag is set, and covers the whole
+ *     logical block with those four bytes taken as zero.
+ *
+ * The span and verify helpers change no global state.  Verdicts of the
+ * *_status functions are three-valued so that "no check ran" can never be
+ * read as "checksum matches".
+ * ----------------------------------------------------------------------- */
+
+var FRHP_CHECKSUM_NOT_CHECKED = 0;  /* not checksummed, or block bytes unavailable */
+var FRHP_CHECKSUM_MATCH       = 1;  /* a check ran and the stored value matched    */
+var FRHP_CHECKSUM_MISMATCH    = 2;  /* a check ran and the stored value differed   */
+
+/* Bytes covered by the FRHP checksum: everything before it, including the
+ * filtered-root-block size, filter mask and filter pipeline when
+ * filter_len != 0. */
+fun frhp_hdr_checksum_span = (uint<64> filter_len) uint<64>:
+{
+    var o  = global_sizeof_offsets as uint<64>;
+    var el = global_sizeof_lengths as uint<64>;
+    var span = 14UL + (2UL * o) + (10UL * el) + (8UL + (2UL * el) + o);
+    if (filter_len != 0UL)
+        span = span + el + 4UL + filter_len;
+    return span;
+};
+
+/* Bytes covered by the FHIB checksum for ndir direct and nindir indirect
+ * entries, or FRHP_ADDR_UNRESOLVED when the size does not fit in 64 bits. */
+fun frhp_iblock_checksum_span_entries = (uint<64> ndir, uint<64> nindir,
+                                         uint<64> off_size,
+                                         uint<64> filter_len) uint<64>:
+{
+    var o  = global_sizeof_offsets as uint<64>;
+    var el = global_sizeof_lengths as uint<64>;
+    var entry = filter_len == 0UL ? o : o + el + 4UL;
+    var prefix = 5UL + o + off_size;
+    if (ndir != 0UL && entry > 0xffffffffffffffffUL / ndir)
+        return 0xffffffffffffffffUL;
+    var dir_bytes = ndir * entry;
+    if (nindir != 0UL && o > 0xffffffffffffffffUL / nindir)
+        return 0xffffffffffffffffUL;
+    var indir_bytes = nindir * o;
+    if (dir_bytes > 0xffffffffffffffffUL - prefix)
+        return 0xffffffffffffffffUL;
+    var total = prefix + dir_bytes;
+    if (indir_bytes > 0xffffffffffffffffUL - total)
+        return 0xffffffffffffffffUL;
+    return total + indir_bytes;
+};
+
+/* Same, from the doubling-table geometry of an indirect block of nrows rows. */
+fun frhp_iblock_checksum_span = (uint<64> nrows, uint<64> table_width,
+                                 uint<64> start_size, uint<64> max_direct_size,
+                                 uint<64> off_size,
+                                 uint<64> filter_len) uint<64>:
+{
+    var max_direct_rows = log2_pow2(max_direct_size)
+                          - log2_pow2(start_size) + 2UL;
+    var ndir = nrows <= max_direct_rows
+               ? nrows * table_width
+               : max_direct_rows * table_width;
+    var nindir = nrows > max_direct_rows
+                 ? (nrows - max_direct_rows) * table_width
+                 : 0UL;
+    return frhp_iblock_checksum_span_entries(ndir, nindir, off_size, filter_len);
+};
+
+/* Offset, from the start of an FHDB block, of its optional checksum field. */
+fun frhp_dblock_checksum_rel = (uint<64> off_size) uint<64>:
+{
+    return 5UL + (global_sizeof_offsets as uint<64>) + off_size;
+};
+
+/* Trailing checksum: hash of the bytes before it against the stored bytes. */
+fun frhp_trailing_checksum_valid = (byte[] body, byte[] stored_raw) int:
+{
+    return lookup3_hashlittle(body, 0U) == lookup3_u32_le(stored_raw);
+};
+
+/* Direct block: hash of before + four zero bytes + after, against the stored
+ * bytes (the checksum field itself is hashed as zero). */
+fun frhp_dblock_checksum_valid = (byte[] before, byte[] stored_raw,
+                                  byte[] after) int:
+{
+    return lookup3_hashlittle(before + [0UB, 0UB, 0UB, 0UB] + after, 0U)
+           == lookup3_u32_le(stored_raw);
+};
+
+/* Whole-block verdicts.  An empty array stands for a block whose bytes are
+ * not available (e.g. a filtered block that was not decoded). */
+fun frhp_trailing_checksum_status = (byte[] block) int:
+{
+    if (block'length < 4)
+        return FRHP_CHECKSUM_NOT_CHECKED;
+    var n = block'length - 4;
+    if (frhp_trailing_checksum_valid(block[0:n], block[n:block'length]))
+        return FRHP_CHECKSUM_MATCH;
+    return FRHP_CHECKSUM_MISMATCH;
+};
+
+fun frhp_dblock_checksum_status = (byte[] block, uint<64> off_size,
+                                   uint<8> checksum_dblocks) int:
+{
+    if (checksum_dblocks == 0UB)
+        return FRHP_CHECKSUM_NOT_CHECKED;
+    var rel = frhp_dblock_checksum_rel(off_size);
+    if ((block'length as uint<64>) < rel + 4UL)
+        return FRHP_CHECKSUM_NOT_CHECKED;
+    var r = rel as int;
+    if (frhp_dblock_checksum_valid(block[0:r], block[r:r + 4],
+                                   block[r + 4:block'length]))
+        return FRHP_CHECKSUM_MATCH;
+    return FRHP_CHECKSUM_MISMATCH;
+};
+
+/* Constraint forms, reading the serialized bytes at the mapped offsets. */
+fun frhp_hdr_checksum_valid = (off64 start, uint<64> filter_len,
+                               uint<32> stored) int:
+{
+    return hdf5_metadata_checksum_valid(start,
+                                        start + frhp_hdr_checksum_span(filter_len)#B,
+                                        stored);
+};
+
+fun frhp_iblock_checksum_valid = (off64 start, uint<64> ndir, uint<64> nindir,
+                                  uint<64> off_size, uint<64> filter_len,
+                                  uint<32> stored) int:
+{
+    var span = frhp_iblock_checksum_span_entries(ndir, nindir, off_size, filter_len);
+    if (span == 0xffffffffffffffffUL)
+        return 0;
+    return hdf5_metadata_checksum_valid(start, start + span#B, stored);
+};
+
+fun frhp_dblock_checksum_valid_at = (off64 start, uint<64> data_size,
+                                     uint<64> off_size, uint<32> stored) int:
+{
+    var rel = frhp_dblock_checksum_rel(off_size);
+    var total = rel + 4UL + data_size;
+    var block = byte[total] @ start;
+    var r = rel as int;
+    return frhp_dblock_checksum_valid(block[0:r], block[r:r + 4],
+                                      block[r + 4:block'length])
+           && lookup3_u32_le(block[r:r + 4]) == stored;
+};
+
+/* ----------------------------------------------------------------------- *
  * Fractal Heap Indirect Block  (signature "FHIB")
  *
  * Call set_frhp_iblock(nrows) before mapping.
@@ -259,7 +412,11 @@ type fheap_iblock = struct {
     byte[global_frhp_heap_off_size] block_off_raw;
     frhp_iblock_dir_entry[global_frhp_iblock_ndir_entries]         dir_entries;
     byte[global_sizeof_offsets][global_frhp_iblock_nindir_entries]  indir_addrs;
-    uint<32> chksum;
+    uint<32> chksum: frhp_iblock_checksum_valid(
+        signature'offset, global_frhp_iblock_ndir_entries,
+        global_frhp_iblock_nindir_entries,
+        global_frhp_heap_off_size as uint<64>,
+        global_frhp_filter_len as uint<64>, chksum);
 
     method _print = void:
     {
@@ -637,7 +794,8 @@ type fheap_hdr = struct {
     uint<32>                    io_filter_mask                 if filter_len != 0;
     byte[filter_len]            io_filter_info                 if filter_len != 0;
 
-    uint<32> chksum;
+    uint<32> chksum: frhp_hdr_checksum_valid(
+        signature'offset, filter_len as uint<64>, chksum);
 
     method _print = void:
     {
@@ -867,6 +1025,10 @@ type fheap_dblock = struct {
     byte[global_sizeof_offsets]        hdr_addr_raw;
     byte[global_frhp_heap_off_size]    block_off_raw;
     uint<32>                           chksum
+        : frhp_dblock_checksum_valid_at(signature'offset,
+                                        global_frhp_dblock_data_size,
+                                        global_frhp_heap_off_size as uint<64>,
+                                        chksum)
         if (global_frhp_checksum_dblocks != 0UB);
     byte[global_frhp_dblock_data_size] data;
 
