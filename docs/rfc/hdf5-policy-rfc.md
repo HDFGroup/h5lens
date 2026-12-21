@@ -711,9 +711,46 @@ Confinement covers **local filesystem** references:
 - a confined reference **does not follow symbolic links**: a symlink in the path
   beneath the allowed prefix — or anywhere in the path when there is no prefix —
   is refused (Example [A.3.5](#ex-a35)); a symlink within the prefix itself is
-  the application's own choice and is followed. This removes the symlink-swap
-  race by construction, and the reference is opened against the resolved,
-  verified target rather than re-resolved from a path string.
+  the application's own choice and is followed. The refusal is made while the
+  reference is opened, by the walk below, not by a check before the open, so
+  there is no gap in which a link can be swapped in.
+
+**Opening a confined reference: the walk.** The text of a path does not show
+which components are symbolic links, and checking each component (`lstat`) and
+then opening the path leaves a gap in which one can be replaced by a link. So
+every confined reference is opened by one mechanism, *the walk*. It starts from
+a directory handle the library trusts — the held prefix directory (below) when
+there is a prefix, `/` when there is none — and opens each component relative to
+the directory opened just before it, refusing a symbolic link at every step (on
+POSIX, `openat` with `O_NOFOLLOW`, and `O_DIRECTORY` for a directory). Each step
+checks and opens in one call, from a directory that is already open, so nothing
+can be swapped in between. Where the platform offers it, a single call does the
+same (`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` on Linux,
+`O_NOFOLLOW_ANY` on macOS); the walk is the portable form. Example
+[A.3.5](#ex-a35) follows it step by step.
+
+- **Creating a file.** A write to external storage creates the file if it does
+  not exist, as libhdf5 does today (`O_CREAT`). The walk opens the directories,
+  then opens or creates only the last component, still refusing a symbolic link
+  (`O_CREAT | O_NOFOLLOW`), so a link planted under the file's name is refused,
+  not followed. The walk never creates a directory.
+- **Who does the final open.** libhdf5 opens an external-storage file itself,
+  and the walk replaces that open. Every other confined reference — a
+  multi-driver member opened under a stored name, an external-link target, a VDS
+  source, an external-reference target — is opened by a file driver, whose open
+  callback takes only a path string; opening the path again there would undo the
+  walk. So the driver interface gains an optional callback that opens a file
+  relative to a directory handle (illustratively `open_at`), which the library's
+  drivers for local files, `sec2` among them, provide. The library walks to the
+  last directory and passes the driver that directory and the last component.
+  Under a policy that restricts anything, a reference whose driver lacks the
+  callback is refused; with no policy, drivers open by path as today.
+- **Platforms.** The walk needs a directory-relative open (`openat` on POSIX).
+  On a platform without one — Windows today, where libhdf5 opens files by path —
+  the library cannot open a confined reference safely, so it rejects, with the
+  unsupported-policy error, any policy that restricts anything while allowing a
+  file reference, rather than accepting it and refusing every reference it
+  allows (Sections 4.3 and 5.3).
 
 **The held prefix directory.** When the policy is resolved at open (Section
 4.1), the library opens the prefix directory once and holds it for the file's
@@ -730,11 +767,11 @@ lifetime:
   match the written name alone (Example [A.3.2](#ex-a32)).
 - **Checking a reference.** A reference is handled in two steps. Its text is
   checked against the two names, which decides whether it is inside the root.
-  Then the part after the root is opened beneath the held directory, which
-  decides what is read. For `/private/tmp/job17/data/a.bin`, the check finds it
-  under the resolved name, and the library opens `data/a.bin` beneath the held
-  directory. `/etc/passwd` is under neither name and is refused without being
-  opened.
+  Then the part after the root is opened by the walk, starting from the held
+  directory, which decides what is read. For `/private/tmp/job17/data/a.bin`,
+  the check finds it under the resolved name, and the walk opens `data`, then
+  `a.bin`, beneath the held directory. `/etc/passwd` is under neither name and
+  is refused without being opened.
 - **When a link changes.** Because the directory is held, a later change to a
   symbolic link within the prefix does not affect a file already open; the next
   open resolves the prefix again.
@@ -1082,9 +1119,10 @@ The multi driver is written against the public API and opens its members with
 library's driver-open path rather than in the driver: an open made while the
 driver decodes the superblock of a file being opened is recognized as a member
 open under a stored name and checked against that file's snapshot and held
-directory. A policy denial is recorded on the open in progress and fails it,
-even with `relax`, which otherwise skips a member that cannot be opened: a
-denied member is not a missing one.
+directory. A member that is allowed is opened by the walk, through the member
+driver's directory-relative open (Section 3.4). A policy denial is recorded on
+the open in progress and fails it, even with `relax`, which otherwise skips a
+member that cannot be opened: a denied member is not a missing one.
 
 There is no snapshot yet for the early gates to consult. Enforcement therefore
 runs in two phases over **one resolved value**:
@@ -1213,17 +1251,21 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    reaches through `H5FDopen`, and keep a denial from being skipped by `relax`
    (Section 4.1).
 4. **Path confinement (file-reference family).** Canonicalize the target (`..`
-   collapsed, made absolute), enforce the allowed prefix and the deny list, refuse
-   symbolic links, and open the verified target race-safely (Section 3.4). Open
-   the prefix directory when the policy is resolved at open, hold it in the
-   resolved value and the snapshot for the file's lifetime, match a reference
-   against the prefix both as written and as resolved, open every confined
-   reference beneath the held directory, and give files opened through the file
-   their own reference to it. Release the shared state's reference when it is
-   destroyed or the open fails, close the directory when the last reference is
-   released, and compare held directories by identity, not path text, for the
-   reopen rule. The deferred extensions (following symlinks, Windows path rules,
-   object-store namespaces) are out of scope here (Section 5.3).
+   collapsed, made absolute), enforce the allowed prefix and the deny list, and
+   open the target by the walk, which refuses a symbolic link at every component
+   and creates only a missing last component, never a directory (Section 3.4).
+   Add the optional directory-relative open callback to the driver interface,
+   provide it in the library's drivers for local files, and refuse a confined
+   reference whose driver lacks it. Open the prefix directory when the policy is
+   resolved at open, hold it in the resolved value and the snapshot for the
+   file's lifetime, match a reference against the prefix both as written and as
+   resolved, start the walk for every confined reference from the held
+   directory, and have files opened through the file take their own reference
+   count on it. Release the shared state's reference when it is destroyed or the
+   open fails, close the directory when the last reference is released, and
+   compare held directories by identity, not path text, for the reopen rule. The
+   deferred extensions (following symlinks, Windows path rules, object-store
+   namespaces) are out of scope here (Section 5.3).
 5. **The plugin gate.** Identify core filters by the library's own built-in
    implementations (not by filter ID or the registration table); keep cached
    plugins identifiable by origin; and gate at each point a non-core filter could
@@ -1290,7 +1332,15 @@ rejected if it:
 - restricts anything while allowing external links, VDS, or external references
   before the release provides trust propagation, because the child file would be
   opened without the parent's policy and every restriction could be escaped in
-  one hop; or
+  one hop;
+- restricts anything while allowing multi-driver members before the release
+  provides path confinement, because a member is opened by its driver, and the
+  driver can open it by the walk only through the directory-relative open of
+  increment 2 (Section 3.4);
+- restricts anything while allowing external storage, multi-driver members,
+  external links, VDS, or external references on a platform without the
+  directory-relative open the walk needs (Section 3.4), such as Windows today;
+  or
 - uses a policy-value layout (`version`) newer than the release understands,
   because the library cannot honor fields it does not know (Section 3.3).
 
@@ -1305,10 +1355,14 @@ typedef struct {
     size_t   struct_size;
     bool     deny_gates;       /* increment 1: every action can be denied; the deny
                                   list applies */
-    bool     path_confinement; /* increment 2: an allowed prefix can be set */
+    bool     path_confinement; /* increment 2: an allowed prefix can be set, and
+                                  multi-driver members allowed under a
+                                  restrictive policy */
     bool     propagation;      /* increment 3: the policy carried into external-link
                                   targets, VDS sources, and external-reference
                                   targets */
+    bool     confined_open;    /* the platform has the directory-relative open
+                                  the walk needs (Section 3.4) */
 } H5_policy_support_t;
 
 H5_policy_support_t support = { .version = H5_POLICY_VERSION,
@@ -1316,11 +1370,16 @@ H5_policy_support_t support = { .version = H5_POLICY_VERSION,
 H5get_policy_support(&support);
 ```
 
-Each field is true when the release contains that increment (the table below). In
-a release with increment 1 only, the result is `true`, `false`, `false`, so an
-application wanting `confined` can fall back to `strict` instead of handling the
-unsupported-policy error. `version` and `struct_size` work as in the policy value
-(Section 3.3), so a later release can add fields.
+The first three fields are true when the release contains that increment (the
+table below). `confined_open` is true when the platform provides the
+directory-relative open, as detected when the library is built; where it is
+false (Windows today), no policy that allows a file reference under restriction
+is accepted, so `path_confinement` and `propagation` are false too, whatever the
+release contains. In a release with increment 1 only, on Linux or macOS, the
+result is `true`, `false`, `false`, `true`, so an application wanting `confined`
+can fall back to `strict` instead of handling the unsupported-policy error.
+`version` and `struct_size` work as in the policy value (Section 3.3), so a
+later release can add fields.
 Example [A.6.1](#ex-a61) shows what an increment-1 release accepts and rejects.
 
 **Deny first, then allow under restriction.** Denying an action is the simple
@@ -1329,14 +1388,20 @@ path confinement nor trust propagation is involved. Those two hard capabilities
 are needed only to *allow* an action under a restrictive policy — confinement to
 limit where it may resolve, and propagation to carry the policy into the files it
 opens. The checks that apply when an action is allowed with no prefix — the deny
-list and the refusal of symbolic links anywhere in the path (Section 3.4) — are
-simple checks on the path, and ship with the deny gates, so a policy accepted in
-increment 1 is held to Section 3.4 in full. The increments follow that split:
+list and the refusal of symbolic links anywhere in the path (Section 3.4) — ship
+with the deny gates, so a policy accepted in increment 1 is held to Section 3.4
+in full. The deny list is a check on the text; the symlink refusal is not, since
+the text does not show which components are links. It needs the walk of Section
+3.4, starting at `/`, so the walk ships in increment 1, and increment 2 reuses
+it from the held directory. In increment 1 the walk serves external storage,
+which libhdf5 opens itself; a multi-driver member is opened by its driver, which
+needs the directory-relative open, so allowing members under a restrictive
+policy waits for increment 2. The increments follow that split:
 
 | Increment | Adds | Policies the library then accepts |
 | --- | --- | --- |
-| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the eight actions; the **deny list** and symlink refusal for references with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, and external references are denied whenever anything is restricted, and no allowed prefix is set |
-| 2 | **the allowed prefix** for external storage and multi-driver member files: matching, the held prefix directory, and symlink refusal beneath it | adds custom values with an allowed prefix (external links, VDS, and external references still denied whenever anything is restricted) |
+| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the eight actions; the **deny list**, and **the walk** from `/` for external storage with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, external references, and multi-driver members are denied whenever anything is restricted, and no allowed prefix is set |
+| 2 | **the allowed prefix** for external storage and multi-driver member files: matching, the held prefix directory, and the walk from it; the driver's **directory-relative open** | adds custom values with an allowed prefix, and multi-driver members allowed with or without one (external links, VDS, and external references still denied whenever anything is restricted) |
 | 3 | **trust propagation** into external-link targets, VDS sources, and external-reference targets, with path confinement of those targets, and the source file's access mode for reference targets | adds `confined` and every remaining custom value — the full policy space |
 
 Three considerations shape this order:
@@ -1376,6 +1441,16 @@ ship with the increment that adds the control. The suite covers:
     (Example [A.2.8](#ex-a28));
   - a reference escaping its allowed prefix via `..` or a symlink: denied by
     path confinement (Example [A.3.1](#ex-a31));
+  - with no prefix, a symlink in a middle component (`/data/in/sub/passwd`,
+    where `sub` → `/etc`): denied, and `/etc/passwd` is not opened, which a
+    check of the last component alone would miss (Example [A.3.5](#ex-a35));
+  - a component replaced by a symbolic link after the name check, through a test
+    hook: denied by the walk;
+  - a write that creates external storage: a missing file is created in its
+    directory; a symbolic link planted under its name is refused, and the link's
+    target is unchanged;
+  - a multi-driver member or child file opened, under a restrictive policy,
+    through a driver without the directory-relative open: refused;
   - the one-hop-escape case: a restricted action moved into a linked or VDS
     source file is still denied, by propagation (Example [A.5.2](#ex-a52));
   - an external-link FAPL with a policy set that differs from the parent's,
@@ -1403,15 +1478,19 @@ ship with the increment that adds the control. The suite covers:
   - a VDS source file that is missing, rather than denied, still gives fill
     values, as today (Section 3.4).
 - **Fail-safe tests.** For every denial:
-  - no filesystem search, file open, or plugin load takes place;
+  - the target is never opened, and no plugin is searched for or loaded. A
+    denial decided from the name — the action denied, or a reference outside the
+    prefix or on the deny list — touches the filesystem not at all; one found by
+    the walk, a symbolic link, opens only directories along the path, up to the
+    link;
   - the distinct, documented error is raised (Section 3.4; Example [A.2.2](#ex-a22));
   - the library denies when the policy cannot be evaluated (fail-closed); and
-  - the absence of a search or open is checked by test-only counters at the
-    first point where each gated action would touch the filesystem — the start
-    of the plugin search, and each open of an external-storage file, VDS source,
-    external-link target, external-reference target, or member opened under a
-    stored name — which must not change across a denied operation, and,
-    independently on Linux, by tracing the process's file system calls.
+  - the absence of a search or target open is checked by test-only counters — at
+    the start of the plugin search, and at each open of an external-storage
+    file, VDS source, external-link target, external-reference target, or member
+    opened under a stored name — which must not change across a denied
+    operation, and, independently on Linux, by tracing the process's file system
+    calls.
 - **Snapshot and lifetime tests.** The policy stays the same for as long as a
   file is open:
   - it is fixed at the start of the open: changing or closing the FAPL
@@ -1660,9 +1739,9 @@ Three harder cases are left to later versions. In each, the first version does n
 *mishandle* the case — it **fails closed** (refuses the reference), so deferring the
 work reduces functionality without opening a bypass:
 
-- **Following symbolic links race-safely.** The first version *refuses* a symlink
-  outright, which is simple and free of the symlink-swap race (the target is opened
-  once, against the resolved and verified path, never re-resolved from a string).
+- **Following symbolic links race-safely.** The first version *refuses* a
+  symlink outright, at every component, as the walk opens it (Section 3.4),
+  which is free of the symlink-swap race: the check and the open are one call.
   *Following* a symlink safely is the genuinely hard problem: the target must be
   re-validated and opened atomically, or an attacker can swap the link between the
   check and the open (a TOCTOU race). Until that is designed, refusal is the safe
@@ -1672,8 +1751,10 @@ work reduces functionality without opening a bypass:
   semantics. Windows adds UNC paths (`\\server\share`), device namespaces
   (`\\.\`, `\\?\`), drive-relative paths, and case-insensitive comparison — each a
   way a naive prefix check could be evaded. These need their own canonicalization
-  and comparison rules before confinement can be claimed correct on Windows; until
-  then a reference that does not reduce to a plain confined local path is refused.
+  and comparison rules before confinement can be claimed correct on Windows;
+  until then a reference that does not reduce to a plain confined local path is
+  refused. A platform without the directory-relative open the walk needs rejects
+  a policy that would allow a file reference under restriction (Section 4.3).
 - **Object-store and other non-POSIX namespaces.** References resolved through
   object stores (S3-style keys) or similar backends have no POSIX path structure,
   so "prefix," "`..`," and "symlink" do not map onto them. Confining such
@@ -2149,16 +2230,18 @@ deny list, and this RFC's, which also refuses symlinks.
 | What the library does | Deny list only | Deny list + symlink refusal (this RFC) |
 | --- | --- | --- |
 | the deny-list check sees | `/data/in/env`: no `/proc`, passes | the same: passes |
-| the symlink check | (none) | `env` is a symlink and there is no prefix: refused |
+| the open | (none) | the walk from `/` opens `data`, then `in`; `env` is a symlink: refused |
 | the operating system opens | `/proc/self/environ`, by following the link | nothing |
 | the read returns | the process's environment variables | the policy-denial error |
 
 **Result.** The read is refused, and `/proc/self/environ` is never opened. The
 deny-list check sees only the path as written, not where a link leads, so with
-no prefix a symlink anywhere in the path is refused. The library does not
-instead resolve the link and check its target, because the link could be changed
-between that check and the open; refusing symlinks removes that race (Section
-3.4). Following symlinks safely is left to Section 5.3.
+no prefix a symlink anywhere in the path is refused. The refusal is part of the
+open: the library walks the path from `/` one component at a time, refusing a
+symbolic link at each step, so `env` is refused when the walk reaches it
+(Section 3.4). Checking first — `lstat` on each component, then `open` the path
+— would leave a gap in which `env` could be replaced by a link. Following
+symlinks safely is left to Section 5.3.
 
 The cost is that such a value also refuses references through `/tmp` on macOS,
 since `/tmp` is itself a symlink. An application that needs those sets a prefix,
@@ -2498,7 +2581,8 @@ In a release that contains increment 1 only (the deny gates, Section 4.3):
 | `legacy` | accepted |
 | `strict` | accepted |
 | custom: `strict` with dynamic filters allowed | accepted |
-| custom: `strict` with external storage allowed, no prefix | accepted; the deny list and the no-prefix symlink rule already apply (Example [A.3.3](#ex-a33)) |
+| custom: `strict` with external storage allowed, no prefix | accepted; the deny list and the no-prefix symlink rule already apply, the file opened by the walk from `/` (Example [A.3.3](#ex-a33)) |
+| custom: `strict` with multi-driver members allowed | **unsupported-policy error**: a member is opened by its driver, which cannot use the walk until increment 2 |
 | custom: any value with an allowed prefix | **unsupported-policy error**: no path confinement yet |
 | `H5Pset_policy_profile(fapl, H5_POLICY_CONFINED, root)` | **unsupported-policy error**: needs propagation and confinement |
 | custom: `strict` with external links allowed | **unsupported-policy error**: no propagation yet, so the linked file would escape the policy |
@@ -2511,7 +2595,8 @@ An application can ask first, and choose a policy the release accepts:
 H5_policy_support_t support = { .version = H5_POLICY_VERSION,
                                 .struct_size = sizeof(support) };
 H5get_policy_support(&support);
-/* deny_gates == true, path_confinement == false, propagation == false */
+/* deny_gates == true, path_confinement == false, propagation == false,
+   confined_open == true on Linux or macOS */
 
 if (support.path_confinement && support.propagation)
     H5Pset_policy_profile(fapl, H5_POLICY_CONFINED, "/srv/jobs/17");
