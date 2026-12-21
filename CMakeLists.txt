@@ -499,6 +499,16 @@ if(POKE_EXECUTABLE)
         ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/pickles"
     )
     add_test(
+        NAME pickle_dspace_enc_regression
+        COMMAND "${POKE_EXECUTABLE}" --quiet -L
+                "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/unit_dspace_enc.pk"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(pickle_dspace_enc_regression PROPERTIES
+        TIMEOUT 60
+        ENVIRONMENT "POKE_LOAD_PATH=${CMAKE_CURRENT_SOURCE_DIR}/h5policy/pickles:${CMAKE_CURRENT_SOURCE_DIR}/pickles"
+    )
+    add_test(
         NAME pickle_bt2_geometry
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/pickles/tests/test_bt2_geometry.py" "${POKE_EXECUTABLE}"
     )
