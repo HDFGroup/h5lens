@@ -21,8 +21,8 @@
 #   1. (re)generates the corpus fixtures with h5policy-gencorpus,
 #   2. registry consistency (tools/check_registry.py), including the gate
 #      between the claimed and the measured libhdf5 verdicts,
-#   3. synthetic datatype, assigned-message, file-space-info, chunk-index and
-#      profile-limit checks; reachability records; the read-only consumer API; the
+#   3. synthetic datatype, assigned-message, file-space-info, chunk-index,
+#      dataspace-selection and profile-limit checks; reachability records; the read-only consumer API; the
 #      h5policy_analyze seam; the wrapper-generated wall-timeout report,
 #   4. h5policy over every tests/expected/*.yml case, asserting the decision,
 #      exit code, required findings, evidence locations and forbidden outcomes,
@@ -120,6 +120,10 @@ fsinfo_status=$?
 echo "== chunk-index validator unit checks =="
 poke --quiet -L "$tests_dir/unit_chunkindex.pk"
 chunkindex_status=$?
+
+echo "== dataspace-selection sizing unit checks =="
+poke --quiet -L "$repo_dir/pickles/tests/unit_dspace_enc.pk"
+selection_status=$?
 
 echo "== profile limit characterization checks =="
 poke --quiet -L "$tests_dir/unit_limits.pk"
@@ -389,6 +393,7 @@ rm -rf "$mut_gcol_dir"
 
 if [[ $unit_status -eq 0 && $message_status -eq 0 \
       && $fsinfo_status -eq 0 && $chunkindex_status -eq 0 \
+      && $selection_status -eq 0 \
       && $limits_status -eq 0 && $reached_status -eq 0 \
       && $consumer_status -eq 0 \
       && $path_unit_status -eq 0 \
@@ -411,5 +416,5 @@ if [[ $unit_status -eq 0 && $message_status -eq 0 \
     echo "ALL TESTS PASSED"
     exit 0
 fi
-echo "TESTS FAILED (unit=$unit_status messages=$message_status fsinfo=$fsinfo_status chunkindex=$chunkindex_status limits=$limits_status reached=$reached_status consumer=$consumer_status pathunit=$path_unit_status seam=$seam_status report=$report_status pathreport=$path_report_status corpus=$corpus_status diff=$diff_status probe=$probe_status dtypedepth=$dtype_depth_status heapwrite=$heap_write_status snodwidth=$snod_width_status matrix=$matrix_status cve=$cve_status cvecorpus=$cve_corpus_status mut=$mut_status mutheap=$mut_heap_status mutbt2=$mut_bt2_status mutfsm=$mut_fsm_status mutgcol=$mut_gcol_status trunc=$trunc_status lazy=$lazy_status seamcheck=$seam_check_status reproducibility=$reproducibility_status)"
+echo "TESTS FAILED (unit=$unit_status messages=$message_status fsinfo=$fsinfo_status chunkindex=$chunkindex_status selection=$selection_status limits=$limits_status reached=$reached_status consumer=$consumer_status pathunit=$path_unit_status seam=$seam_status report=$report_status pathreport=$path_report_status corpus=$corpus_status diff=$diff_status probe=$probe_status dtypedepth=$dtype_depth_status heapwrite=$heap_write_status snodwidth=$snod_width_status matrix=$matrix_status cve=$cve_status cvecorpus=$cve_corpus_status mut=$mut_status mutheap=$mut_heap_status mutbt2=$mut_bt2_status mutfsm=$mut_fsm_status mutgcol=$mut_gcol_status trunc=$trunc_status lazy=$lazy_status seamcheck=$seam_check_status reproducibility=$reproducibility_status)"
 exit 1
