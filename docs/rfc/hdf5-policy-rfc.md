@@ -707,13 +707,41 @@ Confinement covers **local filesystem** references:
 - each reference is **canonicalized** — made absolute and `..` segments
   collapsed, as text, without resolving symbolic links — so it cannot escape the
   prefix through `..` (the prefix's own symbolic links are followed once, when
-  the prefix directory is opened, below); and
+  the prefix directory is opened, below). What is canonicalized is each path
+  libhdf5 would actually open — each *candidate* (below) — not only the name
+  stored in the file; a candidate still relative after its prefix is added is
+  made absolute with the current directory (`getcwd()`); and
 - a confined reference **does not follow symbolic links**: a symlink in the path
   beneath the allowed prefix — or anywhere in the path when there is no prefix —
   is refused (Example [A.3.5](#ex-a35)); a symlink within the prefix itself is
   the application's own choice and is followed. The refusal is made while the
   reference is opened, by the walk below, not by a check before the open, so
   there is no gap in which a link can be swapped in.
+
+**Candidate paths.** libhdf5 does not always open the name stored in the file.
+External storage opens a relative name under the external-file prefix
+(`H5Pset_efile_prefix` or `HDF5_EXTFILE_PREFIX`, which may start with
+`${ORIGIN}`, the file's own directory). External links and VDS sources try
+several candidates in turn and use the first that opens: the stored name, if
+absolute; then its last component under each directory in `HDF5_EXT_PREFIX` or
+`HDF5_VDS_PREFIX`, under the property prefix (`H5Pset_elink_prefix`,
+`H5Pset_virtual_prefix`), under the parent file's directory, from the current
+directory, and under the parent's resolved directory. That is how a file moved
+to another machine still finds its links. Under a policy that restricts
+anything:
+
+- **every candidate is checked before it is tried**, and before the external
+  file cache is consulted for it, by the rules above;
+- **a denied candidate is skipped without being opened or looked up** — the
+  filesystem is not asked about it at all — and the next is tried, so a link
+  that stored `/old/host/data/b.h5` still finds `/srv/jobs/17/b.h5` when the
+  external-link prefix is `/srv/jobs/17` (Example [A.3.7](#ex-a37)); and
+- if no allowed candidate opens and at least one was skipped, the action fails
+  with the **policy-denial error**. It fails as "not found" — or, for a VDS
+  source, gives fill values — only when every candidate was allowed and none
+  exists.
+
+Example [A.3.7](#ex-a37) follows an external link through its candidates.
 
 **Opening a confined reference: the walk.** The text of a path does not show
 which components are symbolic links, and checking each component (`lstat`) and
@@ -797,9 +825,10 @@ canonicalization, and symlink refusal are library behavior. Three extensions are
 **out of scope, left to Section 5.3**: following symbolic links
 race-safely, Windows-specific path rules (device names, UNC paths,
 case-insensitivity), and object-store / non-POSIX namespaces.
-Examples [A.3.1](#ex-a31)–[A.3.6](#ex-a36) work through these rules: `..` and symlinks, a root that
-contains a symlink, the deny list with no prefix, the deny list overriding the
-prefix, a symlink pointing into the deny list, and multi-driver member files.
+Examples [A.3.1](#ex-a31)–[A.3.7](#ex-a37) work through these rules: `..` and
+symlinks, a root that contains a symlink, the deny list with no prefix, the deny
+list overriding the prefix, a symlink pointing into the deny list, multi-driver
+member files, and an external link's candidate paths.
 
 **The plugin gate.** Denying a plugin takes more than refusing a fresh load,
 because a non-core filter may already be registered or cached. The gate
@@ -850,10 +879,14 @@ documented error** — distinguishable from "file corrupt," "not found," or
 application can tell a policy denial from any other failure and point a user at
 the opt-in. For a virtual dataset, a source file the policy refuses makes the
 read fail with this error; it is never replaced by fill values, as a missing
-source file is, because then a denial would look like data not yet written. The
-policy is checked before the filesystem is consulted, so a refused source fails
-the same way whether or not it exists. Evaluation is **fail-closed**: if the policy cannot be evaluated, the
-action is denied. This is requirement 5.
+source file is, because then a denial would look like data not yet written.
+libhdf5 opens VDS sources in a mode that treats a failed open as a missing file,
+so a denial is kept as its own status through the whole lookup and never falls
+through to the next candidate's "not found" or to fill values. Each candidate is
+checked before it is tried, and a denied candidate is never opened or looked up,
+so the outcome never depends on whether a denied path exists. Evaluation is
+**fail-closed**: if the policy cannot be evaluated, the action is denied. This
+is requirement 5.
 Example [A.2.2](#ex-a22) shows how an application tells a denial from an unsupported
 policy.
 
@@ -872,6 +905,15 @@ conflicting reopen (Section 3.2), rather than silently using the parent's
 policy. An elink FAPL with no policy set (`H5_POLICY_UNSET`, Section 3.3) is
 unaffected, so one used only to choose a driver or cache settings for linked
 files keeps working.
+An application can also set an external-link callback (`H5Pset_elink_cb`).
+libhdf5 calls it just before the target is opened, and it may change both the
+FAPL and the access flags. A link the policy denies is refused before the
+callback runs, and the FAPL is checked again after it returns, by the rule
+above: a policy the callback set that differs from the parent's makes following
+the link fail. The access mode is different: it is the application's choice —
+the parent's by default, or another through `H5Pset_elink_acc_flags` or the
+callback — and the policy does not change it, because a file cannot make that
+choice; only the application's code can.
 Letting the elink FAPL *tighten* a linked file is a possible later refinement,
 not proposed here.
 Examples [A.5.2](#ex-a52), [A.5.3](#ex-a53), and [A.5.6](#ex-a56) show propagation, the external-link FAPL, and
@@ -1251,9 +1293,13 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    reaches through `H5FDopen`, and keep a denial from being skipped by `relax`
    (Section 4.1).
 4. **Path confinement (file-reference family).** Canonicalize the target (`..`
-   collapsed, made absolute), enforce the allowed prefix and the deny list, and
-   open the target by the walk, which refuses a symbolic link at every component
-   and creates only a missing last component, never a directory (Section 3.4).
+   collapsed, made absolute), enforce the allowed prefix and the deny list on
+   every candidate path libhdf5 would try — under the external-file prefix for
+   external storage, and each candidate of the external-link and VDS lookup —
+   before it is tried or found in the external file cache, skip a denied
+   candidate without opening it, and open the target by the walk, which refuses
+   a symbolic link at every component and creates only a missing last component,
+   never a directory (Section 3.4).
    Add the optional directory-relative open callback to the driver interface,
    provide it in the library's drivers for local files, and refuse a confined
    reference whose driver lacks it. Open the prefix directory when the policy is
@@ -1280,16 +1326,19 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    rule applies and the open fails. This is the load-bearing hard part: *every*
    internal-open site must propagate, and a missed site silently reopens the
    hole. An external-link access FAPL that carries a different policy makes
-   following the link fail (Section 3.4). External references need one more
-   piece: when `H5Dread` or `H5Aread` decodes an external reference, record in
-   it the source file's policy and access mode, and when the reference is
-   followed, open the target under that policy, with that access mode when the
-   policy restricts anything, failing if the reference access property list sets
-   a different policy (Section 3.4).
+   following the link fail (Section 3.4). Refuse a denied external link before
+   the external-link callback runs, and check the FAPL's policy again after it
+   returns. External references need one more piece: when `H5Dread` or `H5Aread`
+   decodes an external reference, record in it the source file's policy and
+   access mode, and when the reference is followed, open the target under that
+   policy, with that access mode when the policy restricts anything, failing if
+   the reference access property list sets a different policy (Section 3.4).
 7. **A distinct, fail-closed error.** Return a documented error for a policy
    denial — distinguishable from corruption, not-found, and filter-unavailable —
-   that names the action and the policy in force; and deny if the policy cannot be
-   evaluated (Section 3.4, requirement 5).
+   that names the action and the policy in force; keep it distinct through the
+   external-link and VDS lookup, including the VDS mode that treats a failed
+   open as a missing file, so it never becomes "not found" or fill values; and
+   deny if the policy cannot be evaluated (Section 3.4, requirement 5).
 8. **Composition with existing plugin controls.** Compute the effective plugin
    permission as the intersection of the policy with `HDF5_PLUGIN_PRELOAD` and
    `H5PLset_loading_state`, so the policy can only tighten, never relax, what those
@@ -1457,6 +1506,19 @@ ship with the increment that adds the control. The suite covers:
     `legacy` included: following the link fails, and the linked file is not
     opened; one with no policy set is followed under the parent's policy
     (Example [A.5.3](#ex-a53));
+  - a link storing an absolute name outside the root, under `confined` with an
+    external-link prefix inside it: the outside candidate is neither opened nor
+    looked up (the counters), and the target under the prefix opens (Example
+    [A.3.7](#ex-a37)); with no allowed candidate present, following it fails
+    with the policy-denial error, not "not found";
+  - a VDS source with a candidate outside the root and none present inside it:
+    the read fails with the policy-denial error rather than returning fill
+    values, whether or not the outside file exists;
+  - an external link the policy denies: the external-link callback is not
+    called; a callback that sets a different policy on the FAPL: following the
+    link fails; a callback that asks for read-write: honored;
+  - a relative external-storage name under an external-file prefix, including
+    one starting with `${ORIGIN}`: checked as the prefixed path;
   - an external reference read from a file: following it is denied under
     `strict`, and the target is not opened; under `confined` a target outside
     the root is denied, one inside it opens under the source file's policy and,
@@ -1475,8 +1537,8 @@ ship with the increment that adds the control. The suite covers:
   - a multi-driver file whose members all open under the application's names
     opens under `strict`, as do files opened with the `family`, `splitter`,
     `onion`, and `subfiling` drivers; and
-  - a VDS source file that is missing, rather than denied, still gives fill
-    values, as today (Section 3.4).
+  - a VDS source file that is missing, rather than denied — every candidate
+    allowed and none present — still gives fill values, as today (Section 3.4).
 - **Fail-safe tests.** For every denial:
   - the target is never opened, and no plugin is searched for or loaded. A
     denial decided from the name — the action denied, or a reference outside the
@@ -2289,6 +2351,38 @@ the default map the second phase then opens nothing, so no stored name is used.
 A stored name reaches an open only when `relax` is true and the file is opened
 read-only, or when the application's map has fewer members than the file's.
 
+#### <a id="ex-a37"></a>A.3.7 An external link's candidate paths
+
+`a.h5` and `b.h5` were created on another machine, in `/old/host/data`, and the
+external link `/link` in `a.h5` stores the path they had there,
+`/old/host/data/b.h5`. The files have been copied to this machine, as
+`/srv/jobs/17/in/a.h5` and `/srv/jobs/17/b.h5`, and the application points the
+link lookup at `/srv/jobs/17`:
+
+```c
+H5Pset_policy_profile(fapl, H5_POLICY_CONFINED, "/srv/jobs/17");
+hid_t f = H5Fopen("/srv/jobs/17/in/a.h5", H5F_ACC_RDONLY, fapl);
+H5Pset_elink_prefix(dapl, "/srv/jobs/17");
+hid_t d = H5Dopen2(f, "/link/data", dapl);       /* opens /srv/jobs/17/b.h5 */
+```
+
+| Candidate libhdf5 would try | Path | Check | What happens |
+| --- | --- | --- | --- |
+| the stored name | `/old/host/data/b.h5` | outside the root | skipped: neither opened nor looked up |
+| each directory in `HDF5_EXT_PREFIX` | (not set) | — | — |
+| the property prefix | `/srv/jobs/17/b.h5` | under the root | **opened**, by the walk from the held directory |
+
+**Result.** The link is followed, as it is today without a policy. The candidate
+outside the root is never touched, so whether `/old/host/data/b.h5` exists on
+this machine makes no difference. Had `/srv/jobs/17/b.h5` been missing, the
+lookup would go on to the remaining candidates — the parent's directory
+(`/srv/jobs/17/in/b.h5`), the current directory, and the parent's resolved
+directory — each checked first; if none of those opened, following the link
+would fail with the policy-denial error rather than "not found", because a
+candidate was skipped. Under `strict`, external links are denied, so no
+candidate is tried and an external-link callback, if one is set, is not called
+(Section 3.4).
+
 ### A.4 Plugins
 
 #### <a id="ex-a41"></a>A.4.1 Allowing filters but not other plugins
@@ -2509,7 +2603,7 @@ H5Pget_virtual_filename(dcpl, 1, name, sizeof(name));
 | Read | What happens |
 | --- | --- |
 | a selection that maps only to `part1.h5` | `part1.h5` is opened under the root and the data is read |
-| a selection that maps to `results.h5` | **denied**, before `results.h5` is opened |
+| a selection that maps to `results.h5` | `/data/private/results.h5` is skipped without being opened; `results.h5` is then looked for under the root's candidates, such as the file's own directory `/srv/jobs/17`; with none there, **denied** |
 | any selection, under `strict` instead | **denied**, before any source file is opened |
 
 **Result.** Opening the virtual dataset and reading its mapping are inspection,
@@ -2521,11 +2615,12 @@ because a denial must be visible (Section 3.4). A source file that is opened is
 governed by the parent's policy, as in Example [A.5.2](#ex-a52): if `part1.h5` used
 external storage, that would need to be allowed too.
 
-A source file that is simply missing still gives fill values, as it does today,
-so a virtual dataset whose later source files are not yet written keeps working.
-The policy is checked before the filesystem is consulted, so a refused source
-fails the same way whether or not the file exists, and the error reveals nothing
-about which files are present.
+A source file that is simply missing — every candidate allowed and none present
+— still gives fill values, as it does today, so a virtual dataset whose later
+source files are not yet written keeps working. Each candidate is checked before
+it is tried, and a denied one is never opened or looked up, so whether
+`/data/private/results.h5` exists makes no difference, and the error reveals
+nothing about which files outside the root are present.
 
 #### <a id="ex-a57"></a>A.5.7 Following an external reference
 
