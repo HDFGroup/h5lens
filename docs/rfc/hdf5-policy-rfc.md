@@ -924,9 +924,12 @@ Examples [A.4.1](#ex-a41) and [A.4.2](#ex-a42) show the intersection.
 
 **Failure is safe and visible.** A denied action fails with a **distinct,
 documented error** — distinguishable from "file corrupt," "not found," or
-"filter unavailable" — that identifies the action and the policy in force, so an
-application can tell a policy denial from any other failure and point a user at
-the opt-in. For a virtual dataset, a source file the policy refuses makes the
+"filter unavailable" — that identifies the action, the target as the file stores
+it (a file name, member template, filter ID, or plugin name), and the policy in
+force, so an application can tell a policy denial from any other failure and
+point a user at the opt-in. The error is also how an application learns what a
+refused open asked for, because such an open returns no file to inspect (Section
+3.5). For a virtual dataset, a source file the policy refuses makes the
 read fail with this error; it is never replaced by fill values, as a missing
 source file is, because then a denial would look like data not yet written.
 libhdf5 opens VDS sources in a mode that treats a failed open as a missing file,
@@ -993,18 +996,36 @@ under `confined`.
 ### 3.5 Detectability
 
 **What it provides.** An application can ask, for a file or an object within it,
-**whether reading it would cross a trust boundary — which action, and where —
-without performing the crossing.** For a dataset: does it use external or virtual
-storage, and at what path(s)? For a group or link: is there an external link,
-and to what target, or a link of a user-defined class? For a dataset or
-attribute: does its datatype hold references? A reference may name another file,
-but which file is stored in the data, not the metadata, so the query reports
-only that the object holds references; an application that wants to know where
-they point reads them and asks each one with `H5Rget_file_name`, which opens
-nothing. The lightweight check reports `UNDETERMINED` for such an object. For
-the file: does it use the multi driver, and which member names does its
-superblock store; and does a pipeline use a non-core filter? Every answer is
-drawn from metadata alone — no external file is opened and no plugin is loaded.
+**which trust-boundary crossings the file declares — which action, and what
+target the file names — without performing any of them.** For a dataset: does it
+use external or virtual storage, and which file names does it store? For a group
+or link: is there an external link, and to what stored file name, or a link of a
+user-defined class? For a dataset or attribute: does its datatype hold
+references? A reference may name another file, but which file is stored in the
+data, not the metadata, so the query reports only that the object holds
+references; an application that wants to know where they point reads them and
+asks each one with `H5Rget_file_name`, which opens nothing. The lightweight
+check reports `UNDETERMINED` for such an object. For the file: does it use the
+multi driver, and which member names does its superblock store; and does a
+pipeline use a non-core filter? Every answer is drawn from metadata alone — no
+external file is opened, no plugin is loaded, and no link-class callback runs.
+
+**Declared, not resolved.** A query gives each target as the file stores it, and
+says whether a stored name is relative. That is not necessarily the path libhdf5
+would open: the path depends on the external-file prefix, the external-link and
+VDS prefixes and environment variables, the current directory, and which
+candidates exist when the read happens (Section 3.4), none of which is in the
+file. A declared crossing is also only a potential one: a VDS source is opened
+only if a read's selection reaches it, a filter runs only when a chunk is read,
+and an external link only when it is followed. A query therefore says where a
+file *may* reach; the gate still checks every actual path when it is used.
+
+**Files that cannot be opened.** The queries take an open file or object. An
+open the policy refuses before it returns — a multi-driver file whose member
+needs a stored name the policy denies, or an open through a denied VOL connector
+or VFD plugin — gives no handle to query. Its policy-denial error reports
+instead what was refused: the action and the target the file stored, such as the
+member template (Section 3.4; Example [A.3.6](#ex-a36)).
 
 **It is inspection, so it works under any policy.** Because detection reads only
 metadata — the same inspection §3.4 leaves ungated — it succeeds even under
@@ -1019,28 +1040,54 @@ Section 3.6). The detectable facts are offered at two scopes — a
 single object or the whole file — and two levels of detail — a full list of
 crossings, or a lightweight tri-state summary:
 
-| | Lightweight (tri-state) | Full (crossings + targets) |
+| | Lightweight (tri-state) | Full (each crossing, by callback) |
 | --- | --- | --- |
-| Per-object | `H5Oget_crossing_status` | `H5Oget_crossings` |
-| Per-file | `H5Fget_crossing_status` | `H5Fget_crossings` |
+| Per-object | `H5Oget_crossing_status` | `H5Oiterate_crossings` |
+| Per-file | `H5Fget_crossing_status` | `H5Fiterate_crossings` |
 
-The **full** query reports each crossing an object (or the whole file) would make,
-without performing any of them:
+The **full** query calls an application callback once for each declared
+crossing, without performing any of them — no other file is opened, no plugin is
+loaded, and no link is followed:
 
 ```c
-/* report the trust-boundary crossings an object would trigger, triggering none */
-H5_crossing_report_t report;
-H5Oget_crossings(obj_id, &report);
-/* report lists, per crossing: the action, and its target (a path or filter id) */
+static herr_t
+on_crossing(const H5_crossing_t *c, void *op_data)
+{
+    /* c->action:      which action (external storage, VDS source, ...)
+       c->object_path: the object that declares it
+       c->target:      the target as stored: a file name or member template;
+                       for a filter, its id; for a user-defined link, its type
+       c->is_relative: whether a stored name is relative (Section 3.4) */
+    return 0;                                    /* nonzero stops the walk */
+}
+
+H5Oiterate_crossings(obj_id, on_crossing, op_data);    /* one object */
+H5Fiterate_crossings(file_id, on_crossing, op_data);   /* the whole file */
 ```
 
-The **lightweight** check answers, as a tri-state, whether reading would cross a
-boundary at all — `SELF_CONTAINED` (no crossing), `CROSSES_BOUNDARY` (at least
-one), or `UNDETERMINED` (cannot classify) — for a single object
-(`H5Oget_crossing_status`) or the whole file (`H5Fget_crossing_status`). It serves
-the common "just tell me whether this is safe to read plainly" triage, in the
-spirit of the tri-state detectability property raised in the h5py discussion
-(requirement 6).
+The library owns everything the callback receives, and it is valid only during
+the call; an application that keeps a target copies it. Nothing is allocated for
+the caller, so there is nothing to free. As with `H5Literate` and `H5Ovisit`, a
+positive return stops the walk and is returned, and a negative one stops it with
+failure.
+
+**What each query visits.** The per-object query examines that object alone: its
+storage, filter pipeline, datatype, and attributes, and for a group its own
+links. The per-file query visits every object reachable from the root group
+once, by address, following hard links only, as `H5Ovisit` does, so a group that
+hard-links back to an ancestor is visited once and the walk ends. Soft,
+external, and user-defined links are reported, never followed; no other file is
+opened, so a cycle across files cannot arise. The walk's cost grows with the
+number of objects and links in the file, and the callback can stop it at any
+point.
+
+The **lightweight** check answers, as a tri-state, whether an object or the
+whole file declares any crossing — `SELF_CONTAINED` (none), `CROSSES_BOUNDARY`
+(at least one), or `UNDETERMINED` (cannot classify) — for a single object
+(`H5Oget_crossing_status`) or the whole file (`H5Fget_crossing_status`),
+visiting what the full query visits. It serves the common "just tell me whether
+this is safe to read plainly" triage, in the spirit of the tri-state
+detectability property raised in the h5py discussion (requirement 6).
 
 **A complement to enforcement, not a substitute.** Detectability lets an
 application make an *informed* decision and supports inspection-only tools, but it
@@ -1073,7 +1120,7 @@ part.
 **Option B — a dedicated, library-wide policy interface (recommended).** Give the
 policy its own interface: the property lives on the file access property list
 (`H5Pset_policy_profile` and `H5Pset_policy_value`, and their getters), and the
-detectability queries live on the object and file layers (`H5Oget_crossings`,
+detectability queries on the object and file layers (`H5Oiterate_crossings`,
 `H5Fget_crossing_status`, and the rest). This interface **owns** the policy value;
 each subsystem **consumes** the part that bears on it — the external-storage,
 VDS, external-link, external-reference, and multi-driver member sites consume
@@ -1104,8 +1151,8 @@ names are illustrative.
 | `H5Pset_policy_value(fapl, &value)` | sets a custom value on a FAPL | 3.3 |
 | `H5Pget_policy_value(fapl, &value)` | returns the FAPL's effective value, whichever way it was set | 3.3 |
 | `H5get_policy_support(&support)` | reports which increments of this RFC the running library provides; a library-level call, since it takes no FAPL | 4.3 |
-| `H5Oget_crossing_status`, `H5Fget_crossing_status` | answer, for an object or the whole file, whether reading it would cross a trust boundary (tri-state) | 3.5 |
-| `H5Oget_crossings`, `H5Fget_crossings` | list each crossing an object or the whole file would make, with its target | 3.5 |
+| `H5Oget_crossing_status`, `H5Fget_crossing_status` | answer, for an object or the whole file, whether it declares any trust-boundary crossing (tri-state) | 3.5 |
+| `H5Oiterate_crossings`, `H5Fiterate_crossings` | call an application callback for each crossing an object or the whole file declares, with its target as stored | 3.5 |
 
 It also adds these types, flag, and errors:
 
@@ -1114,7 +1161,7 @@ It also adds these types, flag, and errors:
 | `H5_policy_profile_t` | the profile enum: `LEGACY`, `CONFINED`, `STRICT`, the output marker `CUSTOM`, and `UNSET` for no policy set | 3.3 |
 | `H5_policy_value_t` | the policy value: nine allow/deny fields and an allowed prefix | 3.3 |
 | `H5_policy_support_t` | what the support query returns: one flag per increment | 4.3 |
-| `H5_crossing_report_t`, and the tri-state result | what the detectability queries return | 3.5 |
+| `H5_crossing_t`, and the tri-state result | what the crossing callback receives, and what the lightweight queries return | 3.5 |
 | `H5VL_CAP_FLAG_POLICY_ENFORCEMENT` | a VOL capability flag: the connector enforces the policy it receives | 4.1 |
 | the policy-denial error | raised when a crossing is denied | 3.4 |
 | the unsupported-policy error | raised when a policy asks for a control the release does not provide | 4.3 |
@@ -1398,17 +1445,21 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    the reference access property list sets a different policy (Section 3.4).
 7. **A distinct, fail-closed error.** Return a documented error for a policy
    denial — distinguishable from corruption, not-found, and filter-unavailable —
-   that names the action and the policy in force; keep it distinct through the
-   external-link and VDS lookup, including the VDS mode that treats a failed
-   open as a missing file, so it never becomes "not found" or fill values; and
-   deny if the policy cannot be evaluated (Section 3.4, requirement 5).
+   that names the action, the target as stored, and the policy in force; keep it
+   distinct through the external-link and VDS lookup, including the VDS mode
+   that treats a failed open as a missing file, so it never becomes "not found"
+   or fill values; and deny if the policy cannot be evaluated (Section 3.4,
+   requirement 5).
 8. **Composition with existing plugin controls.** Compute the effective plugin
    permission as the intersection of the policy with `HDF5_PLUGIN_PRELOAD` and
    `H5PLset_loading_state`, so the policy can only tighten, never relax, what those
    already allow (Section 3.4).
 9. **Detectability queries.** Implement the per-object and per-file, lightweight
    and full crossing queries (Section 3.5) over the metadata the library already
-   parses, performing no crossing.
+   parses, performing no crossing and running no link-class callback. Report
+   each target as stored; walk the file as `H5Ovisit` does, each object once,
+   following only hard links; and let the policy-denial error carry the refused
+   target, so a refused open still reports what it refused.
 10. **The VOL policy-enforcement capability flag.** Add a new flag to the
     existing VOL capability flags (illustratively
     `H5VL_CAP_FLAG_POLICY_ENFORCEMENT`), set it in the native connector, and
@@ -1702,8 +1753,15 @@ ship with the increment that adds the control. The suite covers:
   - every policy the library does accept is fully enforced, including across
     external links and VDS.
 - **Detectability tests.** The crossing queries (Section 3.5; Example [A.2.4](#ex-a24)):
-  - report the right crossings and tri-state;
-  - perform no crossing; and
+  - report the right crossings and tri-state, each target as stored in the file,
+    with a relative name reported unresolved (Example [A.2.4](#ex-a24));
+  - perform no crossing and run no link-class callback;
+  - visit an object reached by several hard links, or through a hard-link cycle,
+    once, and follow no soft, external, or user-defined link;
+  - stop the walk when the callback returns nonzero;
+  - for an open refused before it returns — a multi-driver member under `strict`
+    — carry the stored member template in the policy-denial error (Example
+    [A.3.6](#ex-a36)); and
   - agree with what enforcement would do.
 - **Composition tests.** With the existing plugin controls (Section 3.4;
   Examples [A.4.1](#ex-a41) and [A.4.2](#ex-a42)):
@@ -1736,10 +1794,14 @@ Each new public function and type requires a **reference-manual entry**:
   `H5_POLICY_CUSTOM`, that `H5_POLICY_UNSET` means no policy is set, and the
   prefix string's ownership: copied on set, and returned as an allocated copy
   the caller frees with `H5free_memory`.
-- **Detectability queries** — `H5Oget_crossings` and `H5Fget_crossings` (full),
-  and `H5Oget_crossing_status` and `H5Fget_crossing_status` (tri-state).
+- **Detectability queries** — `H5Oiterate_crossings` and `H5Fiterate_crossings`
+  (full, by callback), and `H5Oget_crossing_status` and `H5Fget_crossing_status`
+  (tri-state). The entries state that targets are reported as stored, not
+  resolved; that what the callback receives is valid only during the call; and
+  what the per-file walk visits.
 - **The policy-denial error** — the distinct, documented error a denied action
-  raises (Section 3.4), so a caller can recognize and handle it.
+  raises (Section 3.4), so a caller can recognize and handle it, and what it
+  names: the action, the target as stored, and the policy.
 - **The VOL policy-enforcement capability flag** — what it means (the connector
   enforces the policy it receives on the FAPL for every action in the Section 3.4
   table), when the library requires it (any policy that denies an action or sets
@@ -2085,26 +2147,29 @@ process-wide switch to set and restore around each call (Section 3.2).
 
 #### <a id="ex-a24"></a>A.2.4 Detecting crossings without performing them
 
-A file has a dataset whose raw data is in external storage at `/data/raw.bin`
-and whose pipeline uses the Zstd filter, which is not built into the library.
+A file has two datasets that reach outside it: `/d_ext`, a contiguous dataset
+whose raw data is in external storage at `raw.bin`, and `/d_zstd`, a chunked
+dataset whose pipeline uses the Zstd filter, which is not built into the
+library. HDF5 does not allow both on one dataset: external storage needs
+contiguous layout, and filters need chunked layout.
 
 ```c
 H5Pset_policy_profile(fapl, H5_POLICY_STRICT, NULL);
-hid_t file = H5Fopen("in.h5", H5F_ACC_RDONLY, fapl);
-hid_t dset = H5Dopen2(file, "/d", H5P_DEFAULT);
-
+hid_t file = H5Fopen("/srv/jobs/17/in.h5", H5F_ACC_RDONLY, fapl);
+hid_t dset = H5Dopen2(file, "/d_ext", H5P_DEFAULT);
 H5Oget_crossing_status(dset, &status);    /* status == CROSSES_BOUNDARY */
 
-H5_crossing_report_t report;
-H5Oget_crossings(dset, &report);
-/* report lists two crossings:
-     external storage   target /data/raw.bin
-     dynamic filter     target filter id 32015 (Zstd) */
+H5Fiterate_crossings(file, on_crossing, NULL);
+/* on_crossing is called twice:
+     /d_ext    external storage   target "raw.bin" (relative)
+     /d_zstd   dynamic filter     target filter id 32015 (Zstd) */
 ```
 
-**Result.** Both queries succeed under `strict`. They read only metadata:
-`/data/raw.bin` is not opened and no Zstd plugin is searched for or loaded
-(Section 3.5).
+**Result.** Both queries succeed under `strict`. They read only metadata: no
+`raw.bin` is opened and no Zstd plugin is searched for or loaded. The target is
+reported as stored. Which file a read would open depends on the external-file
+prefix in force at the time: `/srv/jobs/17/raw.bin` under `${ORIGIN}`, or
+`raw.bin` in the current directory with no prefix (Section 3.5).
 
 #### <a id="ex-a25"></a>A.2.5 Inspect, then decide
 
@@ -2114,8 +2179,8 @@ A job runner receives a file it does not yet trust. It inspects the file under
 ```c
 H5Pset_policy_profile(fapl_inspect, H5_POLICY_STRICT, NULL);
 hid_t f = H5Fopen("job.h5", H5F_ACC_RDONLY, fapl_inspect);
-H5Fget_crossings(f, &report);
-/* every crossing is external storage under /srv/jobs/17: acceptable */
+H5Fiterate_crossings(f, check_crossing, &ok);
+/* every crossing is external storage with a relative name: acceptable */
 H5Fclose(f);                               /* close first: see below */
 
 H5Pset_policy_profile(fapl_run, H5_POLICY_CONFINED, "/srv/jobs/17");
@@ -2407,7 +2472,7 @@ H5Fopen("/srv/jobs/17/data", H5F_ACC_RDONLY, fapl);
 | `data-r.h5` is missing; the stored raw-data template is `%s-raw.h5` | opens: `/srv/jobs/17/data-raw.h5` lies under the root |
 | `data-r.h5` is missing; the stored template is `/srv/jobs/17/../../../root/x.h5` | fails before that member is opened: canonicalizes outside the root |
 | `data-r.h5` is missing; the stored template is `/dev/shm/x.h5` | fails before that member is opened: on the deny list |
-| a member must be opened under a stored name, under `strict` instead | fails before that member is opened |
+| the same file as the second row, opened under plain `strict` instead (`allow_multi_members = 0`) | fails before that member is opened: the action is denied, wherever the stored name points |
 
 **Result.** Only a member opened under a name stored in the file is checked; one
 opened under the application's own template is not. A refused member fails the
@@ -2418,6 +2483,9 @@ not yet returned, so the refusal fails it (Section 4.1). A member opened in the
 second phase is checked even when its stored name equals the application's
 template, because the file caused that open. This needs increment 2, which adds
 the allowed prefix for multi-driver members (Section 4.3).
+A refused open returns no file to inspect with the queries of Section 3.5. Its
+policy-denial error names what was refused instead: the action and the stored
+template, such as `/dev/shm/x.h5`.
 
 With `relax` false, a missing member fails the open in the first phase, and with
 the default map the second phase then opens nothing, so no stored name is used.
