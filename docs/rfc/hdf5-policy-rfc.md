@@ -264,9 +264,10 @@ The inventory sorts the actions into two families. A **file-reference action**
 is one where the file names another file or path and the library opens it:
 external storage, a VDS source, an external-link target, an external reference's
 target, or a member file a multi-driver file names. A **code-execution action**
-is one where the library runs code that is not part of it: a non-core filter,
-which the file names, or a VOL connector or VFD loaded as a plugin, which the
-application or its environment selects and which then handles the file's bytes.
+is one where the library runs code that is not part of it: a non-core filter or
+a user-defined link class, which the file invokes, or a VOL connector or VFD
+loaded as a plugin, which the application or its environment selects and which
+then handles the file's bytes.
 The two families need different controls, as the table's Control column and the
 notes below it show.
 
@@ -278,6 +279,7 @@ notes below it show.
 | External reference dereference (an object, region, or attribute reference that names another file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Multi-driver member opened under a name stored in the file | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
 | Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
+| Link of a user-defined class (any link class but the library's built-in ones, including one that replaces the built-in external-link class) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
 | Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
 | Use of a VFD loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
 
@@ -303,6 +305,12 @@ Three things the table makes explicit:
   is the crossing. A reference the application builds itself, or passes in
   through `H5Rdecode`, names a file the application chose, as the names it gives
   `H5Pset_fapl_multi` do (Section 2.1).
+- **The user-defined link class row covers code the application registered and
+  the file invokes.** `H5Lregister` lets an application add a link class, or
+  replace a registered one, including the built-in external-link class. A file
+  then runs that class's code, with data from the file, just by storing a link
+  of that type. That is the same case as a filter registered with `H5Zregister`,
+  so the row is gated the same way (Section 3.4).
 - **The proposed default is the behavior when the application declares
   nothing.** The policy profiles (Section 3) adjust these, within the invariant
   that a denied action always fails safe and visibly (Section 1.3, requirements
@@ -323,9 +331,12 @@ Three things the table makes explicit:
     only the filter case, the most common one.
   - **VOL connector and VFD plugins are separate actions**, each with its own
     allow/deny gate, because they differ in risk: a VFD plugin sits beneath the
-    native connector, so every gate still runs above it, while a non-native VOL
-    connector replaces the layer the gates live in (Section 4.1). An application
-    may need to allow one without the other:
+    native connector, so the gates still run above every file the library opens
+    through it, while a non-native VOL connector replaces the layer the gates
+    live in. A file a VFD plugin opens on its own, outside the library's
+    request, is the plugin's own code at work: allowing VFD plugins trusts that
+    code, as allowing a VOL connector plugin trusts the connector (Section 4.1).
+    An application may need to allow one without the other:
     - a site whose storage driver ships as a VFD plugin (for example, GPUDirect
       Storage) can allow VFD plugins while still denying third-party VOL
       connectors; and
@@ -465,10 +476,10 @@ same underlying value — a profile is just a named preset of it.
 - **`confined`** — allow the file-reference actions, but only under a root
   directory the application supplies when it selects the profile (Section 3.4);
   deny every plugin — non-core filters (such as Zstd, or one the application
-  registered), VOL connector plugins, and VFD plugins. A middle ground for data
-  trusted to live in a known location but not to run external code. An
-  application that also needs compressed data starts from `confined` and allows
-  dynamic filters (Example [A.1.2](#ex-a12)).
+  registered), VOL connector plugins, and VFD plugins — and every user-defined
+  link class. A middle ground for data trusted to live in a known location but
+  not to run external code. An application that also needs compressed data
+  starts from `confined` and allows dynamic filters (Example [A.1.2](#ex-a12)).
 - **`strict`** — deny every action. For untrusted input.
 
 ```c
@@ -486,7 +497,7 @@ A freshly created FAPL has **no policy set**: `H5Pget_policy_profile` reports
 `legacy`, preserving current behavior.
 
 For such a FAPL, `H5Pget_policy_value` returns the library default's value,
-today `legacy`'s: all eight `allow_*` fields set to 1 and `allowed_path_prefix`
+today `legacy`'s: all nine `allow_*` fields set to 1 and `allowed_path_prefix`
 `NULL`. It fills in that value, rather than leaving the fields empty, because
 the value getter always reports the policy that applies at open (see "Setting
 and querying" below), and for an unset FAPL that is the library default. Empty
@@ -536,7 +547,8 @@ exactly the controls this RFC governs, and nothing else:
 
 - a per-action **allow/deny** for each inventoried action — external storage,
   virtual datasets, external links, external references, multi-driver member
-  files, dynamic filter plugins, VOL connector plugins, and VFD plugins; and
+  files, dynamic filter plugins, user-defined link classes, VOL connector
+  plugins, and VFD plugins; and
 - an **allowed prefix** for the file-reference actions — the one
   path-confinement setting the application controls. The rest of path
   confinement (the built-in deny list for paths such as `/proc`,
@@ -557,6 +569,7 @@ typedef struct {
     uint8_t     allow_external_references;
     uint8_t     allow_multi_members;
     uint8_t     allow_dynamic_filters;
+    uint8_t     allow_user_link_classes;
     uint8_t     allow_vol_plugins;
     uint8_t     allow_vfd_plugins;
     /* path confinement for the file-reference actions (see Section 3.4) */
@@ -667,10 +680,11 @@ consults the policy in force before proceeding:
 | --- | --- | --- |
 | External storage | external-file-list read and write path | raw bytes would be read from, or written to, an external file |
 | Virtual dataset (VDS) | source-dataset open | a source file would be opened to satisfy a read or a write |
-| External link | link traversal | the link would be followed to open its target |
+| External link (the library's built-in external-link class) | link-class dispatch, before the class's traversal callback runs; the built-in external-link class is recognized by its implementation | the link would be followed to open its target |
 | External reference | reference dereference: the library's reopen of the referenced file, reached from `H5Ropen_object`, `H5Ropen_region`, `H5Ropen_attr`, `H5Rget_obj_type3`, and `H5Rget_obj_name` | a file named in a reference read from the file would be opened |
 | Multi-driver member | the multi driver's member open while it decodes the superblock | a member file would be opened under a name stored in the file |
 | Dynamic filter plugin | filter pipeline / plugin loader | a non-core filter (dynamically loaded, cached, or application-registered) would be loaded or invoked |
+| User-defined link class (any other link class, including one registered in place of the built-in external-link class) | link-class dispatch, before each callback that receives link data stored in the file | the class's traversal, query, delete, copy, or move callback would run |
 | VOL connector plugin | connector selection at open | the open would use a VOL connector that was loaded as a plugin, by this open or earlier |
 | VFD plugin | driver selection at open | the open would use a VFD that was loaded as a plugin, by this open or earlier |
 
@@ -854,6 +868,35 @@ dynamic filters for that file, or build the codec into the library so that it
 becomes core (Section 5.1).
 Example [A.4.4](#ex-a44) works through h5py's LZF filter.
 
+**The link-class gate.** libhdf5 handles every link other than a hard or soft
+link by looking up a **link class** by the type stored in the link and calling
+that class's callbacks; following an external link is a call to the built-in
+external-link class's traversal callback. `H5Lregister` can add a class or
+replace a registered one, including the built-in external-link class (type 64),
+and the table keeps only the latest. A check inside the external-link code would
+therefore be skipped by a replacement class. The gate sits at link-class
+dispatch instead:
+
+- it identifies the **built-in external-link class by its implementation** — the
+  library's own traversal function — not by link type or the registration table,
+  so a class registered under type 64 is not an external link. A link of the
+  built-in class is checked as an external link, by the rules above, before its
+  traversal begins;
+- every other class is a **user-defined link class**, whatever its type and
+  whoever registered it, and a denying policy denies it, as it denies a filter
+  registered with `H5Zregister`: the application supplied the code, but the file
+  chooses when it runs and with what data. The check runs before each callback
+  that receives link data stored in the file — traversal, query, delete, copy,
+  and move. The create callback, whose data comes from the application, is not
+  gated; and
+- a denied query is handled as libhdf5 already handles a class that is not
+  registered: `H5Literate`, `H5Lget_info`, and `H5Lget_val` succeed, reporting a
+  value size of 0 and an empty value, so listing a group stays inspection.
+  Following, deleting, copying, or moving the link fails with the policy-denial
+  error.
+
+Example [A.4.5](#ex-a45) works through a replaced external-link class.
+
 **Composition with existing controls.** The policy composes with the library's
 existing plugin controls as an **intersection**, never an override: the effective
 permission is the policy *and* the H5PL loading-state mask *and*
@@ -946,16 +989,16 @@ under `confined`.
 **What it provides.** An application can ask, for a file or an object within it,
 **whether reading it would cross a trust boundary — which action, and where —
 without performing the crossing.** For a dataset: does it use external or virtual
-storage, and at what path(s)? For a group or link: is there an external link, and
-to what target? For a dataset or attribute: does its datatype hold references? A
-reference may name another file, but which file is stored in the data, not the
-metadata, so the query reports only that the object holds references; an
-application that wants to know where they point reads them and asks each one
-with `H5Rget_file_name`, which opens nothing. The lightweight check reports
-`UNDETERMINED` for such an object. For the file: does it use the multi driver,
-and which member names does its superblock store; and does a pipeline use a
-non-core filter? Every answer is drawn from metadata alone — no external file is
-opened and no plugin is loaded.
+storage, and at what path(s)? For a group or link: is there an external link,
+and to what target, or a link of a user-defined class? For a dataset or
+attribute: does its datatype hold references? A reference may name another file,
+but which file is stored in the data, not the metadata, so the query reports
+only that the object holds references; an application that wants to know where
+they point reads them and asks each one with `H5Rget_file_name`, which opens
+nothing. The lightweight check reports `UNDETERMINED` for such an object. For
+the file: does it use the multi driver, and which member names does its
+superblock store; and does a pipeline use a non-core filter? Every answer is
+drawn from metadata alone — no external file is opened and no plugin is loaded.
 
 **It is inspection, so it works under any policy.** Because detection reads only
 metadata — the same inspection §3.4 leaves ungated — it succeeds even under
@@ -1027,11 +1070,12 @@ detectability queries live on the object and file layers (`H5Oget_crossings`,
 `H5Fget_crossing_status`, and the rest). This interface **owns** the policy value;
 each subsystem **consumes** the part that bears on it — the external-storage,
 VDS, external-link, external-reference, and multi-driver member sites consume
-the file-reference controls, and the plugin layer (H5PL) consumes the three
-plugin controls at its own chokepoints. The result is honest naming, the right
-architectural home for a whole-file concern, a plugin module left focused on
-plugins, and all eight actions covered uniformly. The cost is a new public
-surface to design and maintain.
+the file-reference controls, link-class dispatch consumes the user-defined link
+class control, and the plugin layer (H5PL) consumes the three plugin controls at
+its own chokepoints. The result is honest naming, the right architectural home
+for a whole-file concern, a plugin module left focused on plugins, and all nine
+actions covered uniformly. The cost is a new public surface to design and
+maintain.
 
 **This RFC recommends Option B.** The deciding reason is scope: the policy is a
 property of *the whole open file*, spanning actions across several subsystems —
@@ -1061,7 +1105,7 @@ It also adds these types, flag, and errors:
 | Addition | What it is | Section |
 | --- | --- | --- |
 | `H5_policy_profile_t` | the profile enum: `LEGACY`, `CONFINED`, `STRICT`, the output marker `CUSTOM`, and `UNSET` for no policy set | 3.3 |
-| `H5_policy_value_t` | the policy value: eight allow/deny fields and an allowed prefix | 3.3 |
+| `H5_policy_value_t` | the policy value: nine allow/deny fields and an allowed prefix | 3.3 |
 | `H5_policy_support_t` | what the support query returns: one flag per increment | 4.3 |
 | `H5_crossing_report_t`, and the tri-state result | what the detectability queries return | 3.5 |
 | `H5VL_CAP_FLAG_POLICY_ENFORCEMENT` | a VOL capability flag: the connector enforces the policy it receives | 4.1 |
@@ -1210,11 +1254,16 @@ Section 3.4 chokepoints may never be reached. Two rules keep the policy's
 guarantees true for such connectors:
 
 - **Using a connector that was loaded as a plugin is the VOL-connector-plugin
-  action** and is gated in the pre-snapshot phase. Under any policy that denies
-  that action (`confined`, `strict`, or a custom value with `allow_vol_plugins =
-  0`), the open fails before the connector's file-open callback runs. Allowing
-  VFD plugins carries no such condition, because a VFD plugin sits beneath the
-  native connector and every gate still runs above it.
+  action** and is gated in the pre-snapshot phase, by the origin recorded when
+  the connector was registered, which runs no connector code. Under any policy
+  that denies that action (`confined`, `strict`, or a custom value with
+  `allow_vol_plugins = 0`), the open fails before any of the connector's code
+  runs for it — its capability query (below) and its file-open callback.
+  Allowing VFD plugins carries no such condition, because a VFD plugin sits
+  beneath the native connector and every gate still runs above the files the
+  library opens through it. A file the driver opens on its own is its own code
+  at work, which allowing VFD plugins trusts, as allowing a VOL connector plugin
+  trusts the connector.
 - **A connector that is permitted to run must declare that it enforces the
   policy.** This applies to an allowed plugin connector and to one the
   application registered itself, which is not a plugin load. The declaration uses
@@ -1227,11 +1276,13 @@ guarantees true for such connectors:
   flag. The check happens in the pre-snapshot phase, before the connector's
   file-open callback runs.
 
-The native connector reports the flag. A pass-through connector (for example, the
-asynchronous or caching connectors) reports it only when it forwards the FAPL and
-the connector beneath it reports it, which the existing dynamic capability query
-already supports. Existing applications using any connector are therefore
-unaffected under `legacy`.
+The native connector reports the flag. A pass-through connector (for example,
+the asynchronous or caching connectors) reports it only when it forwards the
+FAPL and the connector beneath it reports it, which the existing dynamic
+capability query already supports. That query calls the connector's own code, so
+the library makes it only for a connector the plugin gate has allowed, or one
+the application registered itself. Under `legacy`, which restricts nothing, no
+flag is required, so existing applications using any connector are unaffected.
 
 The flag is a declaration by the connector, which the library cannot verify. A
 connector that reports it but does not enforce the policy would still weaken the
@@ -1280,18 +1331,18 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    after the driver open, when the library finds the existing shared state, and
    before the reopen joins it (Sections 3.2 and 4.1).
 3. **The per-action chokepoints.** Insert the "consult the policy in force, then
-   allow or deny" check at each of the eight action sites in the Section 3.4
+   allow or deny" check at each of the nine action sites in the Section 3.4
    table — external storage, VDS, external links, external references,
-   multi-driver members, dynamic filter plugins, VOL connector plugins, and VFD
-   plugins. The VOL connector and VFD sites run during the open, before the
-   snapshot exists, and consult the resolved value; the others, including member
-   files opened under names stored in the file, consult the snapshot (Section
-   4.1). Record, when a VOL connector or VFD is registered, whether it was
-   loaded as a plugin, and keep that record with the registered entry, so that
-   an open that reuses it, without loading it again, is gated too. Check a
-   multi-driver member in the library's driver-open path, which the driver
-   reaches through `H5FDopen`, and keep a denial from being skipped by `relax`
-   (Section 4.1).
+   multi-driver members, dynamic filter plugins, user-defined link classes, VOL
+   connector plugins, and VFD plugins. The VOL connector and VFD sites run
+   during the open, before the snapshot exists, and consult the resolved value;
+   the others, including member files opened under names stored in the file,
+   consult the snapshot (Section 4.1). Record, when a VOL connector or VFD is
+   registered, whether it was loaded as a plugin, and keep that record with the
+   registered entry, so that an open that reuses it, without loading it again,
+   is gated too. Check a multi-driver member in the library's driver-open path,
+   which the driver reaches through `H5FDopen`, and keep a denial from being
+   skipped by `relax` (Section 4.1).
 4. **Path confinement (file-reference family).** Canonicalize the target (`..`
    collapsed, made absolute), enforce the allowed prefix and the deny list on
    every candidate path libhdf5 would try — under the external-file prefix for
@@ -1317,6 +1368,11 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
    plugins identifiable by origin; and gate at each point a non-core filter could
    be loaded or invoked (Section 3.4), so a denial runs no plugin code. This is the
    self-contained piece the prior H5PL proposal already works out.
+   Gate links at link-class dispatch: recognize the built-in external-link class
+   by its implementation, not by link type, and check it as an external link
+   before its traversal; check any other class as a user-defined link class
+   before each callback that receives link data stored in the file, and treat a
+   denied query as an unregistered class (Section 3.4).
 6. **Trust propagation into internal opens.** Carry the parent's policy into the
    HDF5 files the library opens itself — external-link targets and VDS sources —
    by placing it in the FAPL used for the child open before that open begins, so
@@ -1353,7 +1409,9 @@ propagation — are noted as such and sequenced accordingly in Section 4.3.
     FAPL and the connector beneath it reports it. In the pre-snapshot phase, fail
     the open with the policy-denial error when the policy restricts anything and
     the selected non-native connector does not report the flag, before the
-    connector's file-open callback runs (Section 4.1).
+    connector's file-open callback runs. Query the flag only after the VOL
+    connector plugin gate has allowed the connector, because the capability
+    query runs the connector's code (Section 4.1).
 11. **Unsupported-policy rejection and the support query.** Reject, when it is
     set and again when it is resolved at open, any policy the release cannot
     enforce in full (Section 4.3), with a distinct, documented unsupported-policy
@@ -1449,7 +1507,7 @@ policy waits for increment 2. The increments follow that split:
 
 | Increment | Adds | Policies the library then accepts |
 | --- | --- | --- |
-| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the eight actions; the **deny list**, and **the walk** from `/` for external storage with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, external references, and multi-driver members are denied whenever anything is restricted, and no allowed prefix is set |
+| 1 | the end-to-end seam (FAPL → resolution → snapshot → chokepoint → error → composition); a **deny gate** for each of the nine actions; the **deny list**, and **the walk** from `/` for external storage with no allowed prefix; the VOL policy-enforcement capability flag; the unsupported-policy check and the support query | `legacy`, `strict`, and custom values that allow or deny each action outright — provided external links, VDS, external references, and multi-driver members are denied whenever anything is restricted, and no allowed prefix is set |
 | 2 | **the allowed prefix** for external storage and multi-driver member files: matching, the held prefix directory, and the walk from it; the driver's **directory-relative open** | adds custom values with an allowed prefix, and multi-driver members allowed with or without one (external links, VDS, and external references still denied whenever anything is restricted) |
 | 3 | **trust propagation** into external-link targets, VDS sources, and external-reference targets, with path confinement of those targets, and the source file's access mode for reference targets | adds `confined` and every remaining custom value — the full policy space |
 
@@ -1528,12 +1586,17 @@ ship with the increment that adds the control. The suite covers:
   - the cached-plugin back door: a denying file cannot reuse a plugin that an
     earlier file loaded (Example [A.4.3](#ex-a43)); and
   - a non-core filter: denied under a denying profile, loaded under an allowing
-    one (Example [A.4.1](#ex-a41)).
+    one (Example [A.4.1](#ex-a41)); and
+  - a link of a user-defined class, and a link of type 64 after `H5Lregister`
+    replaced the external-link class: under `strict`, following, deleting,
+    copying, or moving it fails with the policy-denial error before the class's
+    callback runs, and `H5Literate` over its group succeeds without calling the
+    query callback (Example [A.4.5](#ex-a45)).
 - **Positive (no-false-denial) tests.** Legitimate uses keep working where the
   policy allows them:
   - external storage, VDS, external links, external references, multi-driver
-    members, and non-core filters all succeed under permissive and opt-in
-    profiles;
+    members, non-core filters, and user-defined link classes all succeed under
+    permissive and opt-in profiles;
   - a multi-driver file whose members all open under the application's names
     opens under `strict`, as do files opened with the `family`, `splitter`,
     `onion`, and `subfiling` drivers; and
@@ -1615,6 +1678,8 @@ ship with the increment that adds the control. The suite covers:
   - under a policy that restricts anything, a connector that does not report the
     flag is refused with the policy-denial error before its file-open callback
     runs, and one that reports it opens;
+  - a VOL connector plugin the policy denies is refused without its capability
+    callback (`get_cap_flags`) being called;
   - a pass-through connector reports the flag only when the connector beneath it
     does; and
   - under `legacy`, or a custom value equal to it, no flag is required.
@@ -2454,6 +2519,44 @@ non-core filter (Section 3.4). An application that needs it has two remedies:
   registered filter runs, and no new plugin is searched for; or
 - build the codec into the library, which makes it core (Section 5.1).
 
+#### <a id="ex-a45"></a>A.4.5 A replaced external-link class
+
+An application registers its own class for link type 64, the type of every
+external link, so that it can resolve external links its own way. `in.h5` holds
+a group `/g` with a dataset `d` and an external link `ext`. The file is opened
+under `strict`:
+
+```c
+const H5L_class_t my_elink = { H5L_LINK_CLASS_T_VERS, H5L_TYPE_EXTERNAL,
+    "my external", NULL, NULL, NULL, my_traverse, NULL, my_query };
+H5Lregister(&my_elink);                 /* replaces the built-in class */
+H5Pset_policy_profile(fapl, H5_POLICY_STRICT, NULL);
+hid_t f = H5Fopen("in.h5", H5F_ACC_RDONLY, fapl);
+hid_t g = H5Gopen2(f, "/g", H5P_DEFAULT);
+H5Literate2(g, H5_INDEX_NAME, H5_ITER_INC, NULL, print_name, NULL);
+H5Oopen(f, "/g/ext", H5P_DEFAULT);
+```
+
+| Call | What happens |
+| --- | --- |
+| `H5Literate2` over `/g` | succeeds: lists `d` and `ext`; `my_query` is not called, and `ext`'s value size is reported as 0 |
+| `H5Lget_val` on `/g/ext` | succeeds with an empty value; `my_query` is not called |
+| `H5Oopen` on `/g/ext` | **denied** before `my_traverse` runs |
+
+**Result.** `ext` is not treated as an external link, because the class that
+would follow it is not the library's own: it is a user-defined link class, and
+`strict` denies user-defined link classes, as it denies h5py's LZF filter
+(Example [A.4.4](#ex-a44)). A link of type 65 or above, of any class the
+application registered, is handled the same way. Under `legacy`, or any custom
+value with `allow_user_link_classes = 1` — such as `strict` with that one field
+set — `my_traverse` runs as it does today. The policy's external-link rules do
+not apply to it, because it is the application's code, not the library's
+external-link code: a file `my_traverse` opens itself, with its own `H5Fopen`
+call, is opened with the FAPL it passes, not under the parent's policy. The
+policy governs the opens the library makes; allowing user-defined link classes
+trusts the application's link code, as allowing dynamic filters trusts filter
+code (Section 3.4).
+
 ### A.5 Opens: reopening, files opened through a file, and connectors
 
 #### <a id="ex-a51"></a>A.5.1 Opening the same file twice with different policies
@@ -2584,6 +2687,9 @@ a file through it under `strict`.
   connector beneath it reports it.
 - Under `legacy`, which restricts nothing, no flag is required, so existing
   applications are unaffected (Section 4.1).
+- Had the connector been loaded as a plugin, `strict` would refuse it by its
+  origin first, and none of its code — neither its capability query nor its
+  file-open callback — would run.
 
 #### <a id="ex-a56"></a>A.5.6 A virtual dataset
 
