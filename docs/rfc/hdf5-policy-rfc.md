@@ -27,7 +27,9 @@ feature. This RFC proposes to **break the link between validation and
 authorization.** Validation answers *"is this a well-formed HDF5 file?"*;
 authorization — a separate, application-controlled decision — answers *"may this
 file cause the library to cross a trust boundary?"* **By default, validity must
-authorize nothing.**
+authorize nothing.** The first release that has the controls keeps today's
+behavior unless the application selects a policy; the default moves to deny in
+stages (Section 5.1).
 
 The need is not hypothetical: in July 2026 a crafted HDF5 file was the opening
 vector of a real intrusion (Section 1). This RFC originates in a maintainer
@@ -271,21 +273,21 @@ then handles the file's bytes.
 The two families need different controls, as the table's Control column and the
 notes below it show.
 
-| Action | Family | Control | Current default | Proposed default (nothing declared) |
-|---|---|---|---|---|
-| External storage read or write (a dataset's raw bytes in a separate file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| Virtual dataset (VDS) source open | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| External link traversal | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| External reference dereference (an object, region, or attribute reference that names another file) | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| Multi-driver member opened under a name stored in the file | file-reference | allow / deny + path confinement | allow — because valid | deny; opt-in within a confined path |
-| Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
-| Link of a user-defined class (any link class but the library's built-in ones, including one that replaces the built-in external-link class) | code-execution | allow / deny (on/off gate) | allow — because valid | deny; opt-in |
-| Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
-| Use of a VFD loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | deny; opt-in |
+| Action | Family | Control | Current behavior | First release with the controls (nothing declared) | Target default, after migration (nothing declared) |
+|---|---|---|---|---|---|
+| External storage read or write (a dataset's raw bytes in a separate file) | file-reference | allow / deny + path confinement | allow — because valid | allow, as today (`legacy`) | deny; opt-in within a confined path |
+| Virtual dataset (VDS) source open | file-reference | allow / deny + path confinement | allow — because valid | allow, as today (`legacy`) | deny; opt-in within a confined path |
+| External link traversal | file-reference | allow / deny + path confinement | allow — because valid | allow, as today (`legacy`) | deny; opt-in within a confined path |
+| External reference dereference (an object, region, or attribute reference that names another file) | file-reference | allow / deny + path confinement | allow — because valid | allow, as today (`legacy`) | deny; opt-in within a confined path |
+| Multi-driver member opened under a name stored in the file | file-reference | allow / deny + path confinement | allow — because valid | allow, as today (`legacy`) | deny; opt-in within a confined path |
+| Dynamic filter plugin load (any non-core filter, including one the application registered) | code-execution | allow / deny (on/off gate) | allow — because valid | allow, as today (`legacy`) | deny; opt-in |
+| Link of a user-defined class (any link class but the library's built-in ones, including one that replaces the built-in external-link class) | code-execution | allow / deny (on/off gate) | allow — because valid | allow, as today (`legacy`) | deny; opt-in |
+| Use of a VOL connector loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | allow, as today (`legacy`) | deny; opt-in |
+| Use of a VFD loaded as a plugin | code-execution | allow / deny (on/off gate) | allow — because the application or its environment selected it | allow, as today (`legacy`) | deny; opt-in |
 
 Three things the table makes explicit:
 
-- **The current default is the same on every row the file triggers** — *allow,
+- **The current behavior is the same on every row the file triggers** — *allow,
   because the file is valid.* That column is exactly the
   validity-equals-authorization conflation Section 1 identifies.
 - **The VOL connector and VFD plugin rows differ:** the file never chooses these
@@ -311,11 +313,14 @@ Three things the table makes explicit:
   then runs that class's code, with data from the file, just by storing a link
   of that type. That is the same case as a filter registered with `H5Zregister`,
   so the row is gated the same way (Section 3.4).
-- **The proposed default is the behavior when the application declares
-  nothing.** The policy profiles (Section 3) adjust these, within the invariant
-  that a denied action always fails safe and visibly (Section 1.3, requirements
-  4–5), and within a migration path that does not break existing files overnight
-  (Section 5.1).
+- **The last two columns separate the first release from the destination.** Both
+  describe the behavior when the application declares nothing. The first release
+  that has the controls keeps today's behavior, because a FAPL with no policy
+  set resolves to `legacy` (Section 3.3); deny is the target default, reached by
+  the staged migration of Section 5.1, so existing files do not break overnight.
+  An application that wants deny now selects `confined` or `strict` (Section
+  3.3). Under any profile, a denied action fails safe and visibly (Section 1.3,
+  requirements 4–5).
 - **The control differs by family.**
   - **File-reference actions** get allow/deny plus *path confinement*: an
     allowed prefix, the deny list (`/proc`, `/sys`, `/dev`), and care for `..`
@@ -326,9 +331,10 @@ Three things the table makes explicit:
   - **Plugins other than filters.** VOL connector and VFD plugins also have
     legitimate uses — storage drivers such as GPUDirect Storage, and connectors
     that add asynchronous I/O, caching, or remote access — so, like filters
-    (Section 1.2, L5), they are denied by default but can be allowed when an
-    application needs them, rather than banned outright. Section 1.2 describes
-    only the filter case, the most common one.
+    (Section 1.2, L5), `confined` and `strict` deny them, as will the target
+    default, but they can be allowed when an application needs them, rather than
+    banned outright. Section 1.2 describes only the filter case, the most common
+    one.
   - **VOL connector and VFD plugins are separate actions**, each with its own
     allow/deny gate, because they differ in risk: a VFD plugin sits beneath the
     native connector, so the gates still run above every file the library opens
@@ -1039,8 +1045,9 @@ spirit of the tri-state detectability property raised in the h5py discussion
 **A complement to enforcement, not a substitute.** Detectability lets an
 application make an *informed* decision and supports inspection-only tools, but it
 does not replace the gate: an application that merely *can* detect a crossing is
-not protected unless it also *acts* on what it finds. Enforcement (deny by
-default) protects the application that does nothing; detection serves the one that
+not protected unless it also *acts* on what it finds. Enforcement protects an
+application that selects a denying policy — and, once the default migrates to
+deny (Section 5.1), also one that does nothing; detection serves the one that
 chooses to look first. Detection *instead of* enforcement — "detect-only" — is
 the weaker alternative set aside in requirement 6.
 
@@ -1822,7 +1829,8 @@ This RFC's plugin gate and the signing feature answer two different questions, a
 they compose rather than compete:
 
 - **This RFC — authorization.** *May any plugin load for this file at all?* A
-  per-file, deny-by-default on/off gate (Section 3.4).
+  per-file on/off gate, which `confined` and `strict` deny and the target
+  default will deny (Sections 3.4 and 5.1).
 - **Signing — provenance.** *If a plugin does load, is its code from a trusted
   source and unmodified?* A check on *which* code is trustworthy to run.
 
